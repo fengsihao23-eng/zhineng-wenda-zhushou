@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from PIL import Image, ImageDraw
 from sqlalchemy import select, func
-from app.db.models import User, Student, StudentSubjectScore
+from app.db.models import User, Student, StudentSubjectScore, AuditLog
 from app.db.models.report_management import ManagedReport, ReportFile, ReportOperation
 from app.db.models.exam_management import ExamAdministration, ExamQueryGrant
 from app.services import report_management as service
@@ -80,6 +80,71 @@ async def test_all_report_types_naming_real_pdf_preview_and_no_implicit_grants(c
     assert await test_db.scalar(select(func.count()).select_from(ManagedReport)) == 7
     assert await test_db.scalar(select(func.count()).select_from(ExamQueryGrant)) == 0
     assert (await client.get(ROOT)).json()["counts"] == {"all": 7, "diagnostic": 6, "essay": 1}
+
+
+@pytest.mark.asyncio
+async def test_exam_text_search_and_counts_use_filters_before_paging(client, test_db, actors, exam_people):
+    exam = await create(client, exam_people)
+    reports = (await save(client, exam, [await report_row(client, exam, student_index=i, subject_index=1)
+                                         for i in range(2)] + [await report_row(client, exam, "essay", subject_index=1, category="essay")]))["reports"]
+    await save(client, exam, [await report_row(client, exam)])
+    another = await create(client, exam_people)
+    await save(client, another, [await report_row(client, another, subject_index=1)])
+    for keyword in (exam["exam_id"].lower(), exam["id"]):
+        result = (await client.get(ROOT, params={"exam_search": f"考务 {keyword}", "subject": "语文",
+                                                 "category": "diagnostic", "page_size": 1, "page": 2})).json()
+        assert result["counts"] == {"all": 3, "diagnostic": 2, "essay": 1}
+        assert result["total"] == 2 and len(result["items"]) == 1
+        assert result["items"][0]["id"] in {r["id"] for r in reports[:2]}
+    name_match = (await client.get(ROOT, params={"exam_search": "合成考务", "subject": "语文"})).json()
+    assert name_match["counts"] == {"all": 4, "diagnostic": 3, "essay": 1}
+    search = {"exam_search": exam["exam_id"], "search": reports[0]["report_code"], "report_type": "student",
+              "subject": "语文", "grade": reports[0]["grades"][0], "cls": reports[0]["classes"][0]}
+    result = (await client.get(ROOT, params=search)).json()
+    assert result["total"] == 1 and result["items"][0]["id"] == reports[0]["id"]
+    assert result["counts"] == {"all": 1, "diagnostic": 1, "essay": 0}
+    empty = (await client.get(ROOT, params={**search, "exam_search": "不存在的考试"})).json()
+    assert empty["counts"] == {"all": 0, "diagnostic": 0, "essay": 0} and empty["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_student_detail_lists_only_personal_reports_and_guards_each_pdf(client, test_db, actors, exam_people):
+    exam = await create(client, exam_people)
+    config = (await client.get(ROOT + "/exams/" + exam["id"])).json()
+    idx = config["subjects"][0]["student_ids"].index(str(actors["student"].id))
+    language_idx = config["subjects"][1]["student_ids"].index(str(actors["student"].id))
+    rows = [await report_row(client, exam, student_index=idx), await report_row(client, exam, student_index=1 - idx),
+            await report_row(client, exam, "classSubject")]
+    own, other, group = (await save(client, exam, rows))["reports"]
+    essay = (await save(client, exam, [await report_row(client, exam, "essay", language_idx, 1, "essay")]))["reports"][0]
+    path = f"/api/v1/platform/management/students/{actors['student'].id}"
+    file = lambda rid: f"{path}/reports/{rid}/file?version=1"
+    detail = (await client.get(path)).json()
+    assert {r["id"] for r in detail["reports"]} == {own["id"], essay["id"]}
+    assert all("coverage" not in r and "people" not in r and r["file"]["page_count"] == 2 for r in detail["reports"])
+    png = await client.get(file(own["id"]) + "&page=2")
+    assert png.status_code == 200 and png.content.startswith(b"\x89PNG") and png.headers["cache-control"] == "no-store"
+    assert await test_db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "education.report-management.read")) == 1
+    for excluded in (other, group):
+        assert (await client.get(file(excluded["id"]))).status_code == 404
+    assert (await client.get(file(own["id"]).replace("version=1", "version=2"))).status_code == 404
+    switch(actors, test_db, "foreign")
+    assert (await client.get(file(own["id"]))).status_code == 404
+    switch(actors, test_db, "student")
+    assert (await client.get(file(own["id"]))).status_code == 403
+    switch(actors, test_db, "teacher")
+    assert (await client.get(path)).status_code == 404
+    test_db.add(ExamQueryGrant(school_id=actors["school"].id, exam_id=UUID(exam["id"]), recipient_kind="teacher",
+        recipient_id=actors["teacher"].id, student_id=actors["student"].id, subject_id=UUID(rows[0]["subject_ids"][0]), content_type="diagnosis:student"))
+    await test_db.commit()
+    assert [r["id"] for r in (await client.get(path)).json()["reports"]] == [own["id"]]
+    pdf = await client.get(file(own["id"]))
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    assert (await client.get(file(essay["id"]))).status_code == 404
+    switch(actors, test_db, "admin")
+    await post(client, "/delete", {"reports": [{"id": own["id"], "expected_version": 1}], "reason": "验收撤下", "confirmed": True})
+    assert (await client.get(file(own["id"]))).status_code == 404
+    assert [r["id"] for r in (await client.get(path)).json()["reports"]] == [essay["id"]]
 
 
 @pytest.mark.asyncio

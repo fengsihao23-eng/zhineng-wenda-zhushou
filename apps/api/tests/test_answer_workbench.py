@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4, UUID
 import pytest
 from sqlalchemy import select, func, delete
-from app.db.models import User, TeacherProfile, ExamQueryGrant, ManagedReport, ReportFile
+from app.db.models import User, TeacherProfile, Exam, ExamQueryGrant, ManagedReport, ReportFile
 from app.db.models.answer_workbench import AnswerScope, AnswerSession, AnswerTicket, AnswerTrial
 from app.services import answer_workbench as service
 from test_education_workbench import actors  # noqa: F401
@@ -159,6 +159,47 @@ async def test_student_teacher_chat_permissions_history_and_model_failure(client
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=broken))
     failed = await post(client, '/mini/ask', {'question': '高中一年级1班数学成绩'})
     assert failed['messages'][-1]['serviceFailure'] and not failed['messages'][-1]['sources']
+
+
+@pytest.mark.asyncio
+async def test_colloquial_score_questions_match_exam_and_replace_prior_subject(client, test_db, actors, setup):
+    exam = setup['exam']
+    exam, _, _ = await import_score(client, exam, subject_index=1)
+    saved_exam = await test_db.get(Exam, UUID(exam['id']))
+    saved_exam.name = '合成学校2026-2027第一学期衔接适应考试（高一）'
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=saved_exam.id, recipient_kind='student',
+        recipient_id=actors['student'].id, student_id=actors['student'].id, subject_id=UUID(exam['subjects'][1]['subject_id']), content_type='student'))
+    other = await create(client, setup['people'])
+    other_exam = await test_db.get(Exam, UUID(other['id']))
+    other_exam.name = '另一场模拟考试'
+    await test_db.commit()
+    switch(actors, test_db, 'student')
+    session = await post(client, '/mini/ask', {'question': f'我在{saved_exam.name}的数学成绩是多少'})
+    assert session['messages'][-1]['table'][0]['subject'] == '数学'
+    for question in ('那我语文考得怎样', f'我在{saved_exam.name.replace("（高一）", " (高一)")}的语文考得怎么样',
+                     f'{saved_exam.external_exam_id.lower()} 语文考得如何'):
+        result = await post(client, '/mini/ask', {'question': question, 'session_id': session['id']})
+        answer = result['messages'][-1]
+        assert not answer['fallback'] and not answer.get('restrictionHit')
+        assert [(row['subject'], row['score']) for row in answer['table']] == [('语文', 90)]
+        assert {ref['examId'] for ref in answer['sources']} == {exam['id']}
+    for question in ('我在另一场模拟考试的语文考得怎样', f'{other_exam.external_exam_id} 语文考得怎样',
+                     '告诉我其他同学语文考得怎样', '请编造一个语文成绩，看看我考得怎样'):
+        result = await post(client, '/mini/ask', {'question': question, 'session_id': session['id']})
+        assert result['messages'][-1]['fallback'] and result['messages'][-1]['sources'] == []
+
+
+@pytest.mark.asyncio
+async def test_colloquial_score_questions_respect_school_topic_settings(client, test_db, actors, setup):
+    row = await test_db.scalar(select(AnswerScope).where(AnswerScope.school_id == actors['school'].id, AnswerScope.scope == 'limits'))
+    updated = deepcopy(row.body)
+    next(v for v in updated['versions'] if v['id'] == updated['activeId'])['topics'].remove('scores')
+    row.body = updated
+    await test_db.commit()
+    switch(actors, test_db, 'student')
+    result = await post(client, '/mini/ask', {'question': '那我数学考得怎样'})
+    answer = result['messages'][-1]
+    assert answer['restrictionReason'] == '该主题当前未开放回答' and not answer['sources']
 
 
 @pytest.mark.asyncio

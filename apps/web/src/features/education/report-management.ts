@@ -112,7 +112,7 @@ export function parseReportFilename(filename: string, scope: ExamScope, row: Cla
   return { target: errors.length ? '' : target, errors }
 }
 
-export function fuzzyMatches(items: PickerItem[], query: string) {
+export function fuzzyMatches<T extends PickerItem>(items: T[], query: string): T[] {
   const terms = query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean)
   return items.filter(item => { const hay = [item.label, item.detail, item.value, item.search].join(' ').normalize('NFKC').toLowerCase(); return terms.every(term => hay.includes(term)) })
 }

@@ -35,6 +35,7 @@
 .report-workbench .control{border:1px solid #dfe3ec;border-radius:7px;padding:8px 10px;background:white;color:#485264;min-height:36px;max-width:100%}
 .report-workbench .filters .control{font-size:12px;min-width:115px}
 .report-workbench .filters .search{width:245px}
+.report-workbench .filters .exam-search{width:325px}
 .report-workbench .segmented{display:flex;gap:24px;border-bottom:1px solid var(--line)}
 .report-workbench .segmented button{background:none;border:0;padding:0 2px 12px;color:#7e8798}
 .report-workbench .segmented .on{color:var(--purple);font-weight:600;border-bottom:2px solid var(--purple)}
@@ -54,6 +55,7 @@
 .report-workbench .drawer.narrow{width:min(750px,96vw)}
 .report-workbench .drawer-head{flex-shrink:0;padding:18px 24px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}
 .report-workbench .drawer-head h2{font-size:16px}
+.report-workbench .pdf-controls{display:flex;align-items:center;justify-content:center;flex-shrink:0;gap:10px;padding:7px 12px;border-bottom:1px solid var(--line)}
 .report-workbench .drawer-body{padding:22px 24px;overflow:auto;flex:1;min-height:0}
 .report-workbench .drawer-foot{flex-shrink:0;padding:14px 24px;padding-bottom:max(14px,env(safe-area-inset-bottom));border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;background:white}
 .report-workbench .close{background:none;border:0;font-size:24px;line-height:1;color:#9ca3b1;padding:2px 5px}
@@ -178,7 +180,6 @@
 .report-workbench .drawer,.report-workbench .preview{color:var(--ink);font:14px "Microsoft YaHei","PingFang SC",sans-serif}
 .report-workbench .pdf-reader img{max-width:100%;height:auto;background:#fff;box-shadow:0 2px 15px #242a3d20}
 .report-workbench .pdf-reader{overflow:auto;min-height:0}
-.report-workbench .pdf-controls{flex-shrink:0}
 .report-workbench .file-entry{cursor:pointer}
 .report-workbench .btn:disabled{cursor:not-allowed;opacity:.45}
 .report-workbench .notice.error{white-space:pre-wrap;overflow-wrap:anywhere}

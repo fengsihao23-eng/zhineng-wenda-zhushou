@@ -6,6 +6,21 @@
   font-size: var(--text-caption);
 }
 
+.student-report-code {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.student-report-open {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .stats-grid--management {
   margin-bottom: var(--spacing-24);
 }

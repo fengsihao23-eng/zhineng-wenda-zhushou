@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { AppShell } from '../../layouts/AppShell'
@@ -7,7 +8,7 @@ import { randomKey } from '../../utils/id'
 import { ApiError } from '../../services/http'
 import { canWrite } from './shared'
 import {
-  REPORT_ROOT, REPORT_TYPES, REPORT_KINDS, ESSAY_SUBJECTS, reportRequest, reportBlob, downloadBlob, reportDate, fileSize, reportClass,
+  REPORT_ROOT, REPORT_TYPES, REPORT_KINDS, reportRequest, reportBlob, downloadBlob, reportDate, fileSize, reportClass,
   categoryName, subjectLabel, availableSubjects, targetsFor, targetLabel, filenamePattern, filenameFor, parseReportFilename,
   fuzzyMatches, readPdfFile, reportTransferGroups, MAX_REPORT_FILES, MAX_REPORT_BYTES,
   type Classification, type ReportCategory, type ReportRecord, type ReportFile, type ReportExam,
@@ -20,7 +21,7 @@ type Options = { school: string; exams: ReportExam[] }
 type Operation = { id: string; action: string; operator_name: string; created_at: string; reason: string; details: ReportRecord[] }
 type PdfSource = { filename: string; pages: number; upload?: PdfUpload; blob?: Blob; path?: string }
 type Modal = { kind: 'upload' } | { kind: 'detail' | 'replace'; report: ReportRecord } | { kind: 'delete'; reports: ReportRecord[] } | { kind: 'access' }
-const emptyFilters = { search: '', exam_id: '', report_type: '', subject: '', grade: '', cls: '' }
+const emptyFilters = { search: '', exam_search: '', report_type: '', subject: '', grade: '', cls: '' }
 const initialClassification = (): Classification => ({ category: 'diagnostic', report_type: 'student', subject_ids: [] })
 const errorText = (error: unknown) => error instanceof Error ? error.message : '操作未完成，请重试'
 const mutationError = (error: unknown, fallback: string) => error instanceof ApiError && (error.code === 'NETWORK_ERROR' || !error.status || error.status >= 500)
@@ -76,17 +77,19 @@ function Drawer({ title, wide = false, busy = false, bodyClassName = '', close, 
 }
 
 export function ReportPdfViewer({ source, close, onRendered }: { source: PdfSource; close: () => void; onRendered?: () => void }) {
-  const [page, setPage] = useState(1), [url, setUrl] = useState(''), [error, setError] = useState(''), [loading, setLoading] = useState(true), [downloading, setDownloading] = useState(false), [retry, setRetry] = useState(0)
+  const [page, setPage] = useState(1), [error, setError] = useState(''), [loading, setLoading] = useState(true), [downloading, setDownloading] = useState(false), [retry, setRetry] = useState(0)
+  const [image, setImage] = useState<{ source: PdfSource; page: number; retry: number; url: string } | null>(null)
+  const url = image?.source === source && image.page === page && image.retry === retry ? image.url : ''
   const ref = useRef<HTMLElement>(null), renderedRef = useRef(onRendered); renderedRef.current = onRendered
   useOverlayLock()
   useDialogKeys(ref, close, true, true)
   useEffect(() => {
     const controller = new AbortController(); let objectUrl = ''
-    setLoading(true); setError(''); setUrl('')
+    setLoading(true); setError(''); setImage(null)
     const path = source.upload ? `${REPORT_ROOT}/pdf-preview?page=${page}` : pagePath(source.path!, page)
     void reportBlob(path, source.upload, controller.signal).then(blob => {
       if (controller.signal.aborted) return
-      objectUrl = URL.createObjectURL(blob); setUrl(objectUrl)
+      objectUrl = URL.createObjectURL(blob); setImage({ source, page, retry, url: objectUrl })
     }).catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setLoading(false) } })
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
   }, [source, page, retry])
@@ -95,13 +98,13 @@ export function ReportPdfViewer({ source, close, onRendered }: { source: PdfSour
     try { const blob = source.blob || (source.upload && 'content_base64' in source.upload ? new Blob([Uint8Array.from(atob(source.upload.content_base64), c => c.charCodeAt(0))], { type: 'application/pdf' }) : await reportBlob(source.path!)); downloadBlob(blob, source.filename) }
     catch (e) { setError(errorText(e)) } finally { setDownloading(false) }
   }
-  return <div className="preview-cover"><section ref={ref} className="preview" role="dialog" aria-modal="true" aria-label="PDF预览">
+  return createPortal(<div className="report-workbench"><div className="preview-cover"><section ref={ref} className="preview" role="dialog" aria-modal="true" aria-label="PDF预览">
     <div className="drawer-head"><h2>{source.filename}</h2><div className="actions"><button className="btn small" disabled={downloading} onClick={() => void download()}>{downloading ? '下载中…' : '下载 PDF'}</button><button className="close" aria-label="关闭PDF预览" onClick={close}>×</button></div></div>
     <div className="pdf-controls"><button className="btn small" disabled={page === 1 || loading} onClick={() => setPage(page - 1)}>上一页</button><span>第 {page} / {source.pages} 页</span><button className="btn small" disabled={page >= source.pages || loading} onClick={() => setPage(page + 1)}>下一页</button></div>
     <Notice>{error && <>{error} <button className="btn small" onClick={() => setRetry(retry + 1)}>重试预览</button></>}</Notice>
-    <div className="pdf-reader">{loading && <div className="pdf-loading" role="status">正在渲染 PDF…</div>}{url && <img src={url} alt={`PDF第${page}页`} style={loading ? { display: 'none' } : undefined} onLoad={() => { setLoading(false); renderedRef.current?.() }} onError={() => { setLoading(false); setError('此页无法显示，请重试预览') }} />}</div>
+    <div className="pdf-reader">{loading && <div className="pdf-loading" role="status">正在渲染 PDF…</div>}{url && <img key={url} src={url} alt={`PDF第${page}页`} style={loading ? { display: 'none' } : undefined} onLoad={() => { setLoading(false); renderedRef.current?.() }} onError={() => { setLoading(false); setError('此页无法显示，请重试预览') }} />}</div>
     <div className="preview-note">请核对报告实际内容、考试、科目及对象。</div>
-  </section></div>
+  </section></div></div>, document.body)
 }
 
 function SearchPicker({ label, placeholder, hint, items, value, change, disabled = false }: { label: string; placeholder: string; hint: string; items: PickerItem[]; value: string; change: (value: string) => void; disabled?: boolean }) {
@@ -132,45 +135,50 @@ export function ReportWorkbenchPage({ view = 'list' }: { view?: 'list' | 'create
   const navigate = useNavigate(), cache = useQueryClient(), writable = canWrite()
   const [page, setPage] = useState(1), [category, setCategory] = useState(''), [filters, setFilters] = useState(emptyFilters), [tab, setTab] = useState('reports')
   const [selection, setSelection] = useState<Map<string, ReportRecord>>(new Map()), [modal, setModal] = useState<Modal | null>(view === 'create' && writable ? { kind: 'upload' } : null), [notice, setNotice] = useState('')
+  const search = filters.search.trim(), examSearch = filters.exam_search.trim()
+  const [appliedSearch, setAppliedSearch] = useState({ search: '', exam_search: '' })
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAppliedSearch({ search, exam_search: examSearch }), 250)
+    return () => window.clearTimeout(timer)
+  }, [search, examSearch])
+  const searchPending = appliedSearch.search !== search || appliedSearch.exam_search !== examSearch
   const options = useJsonQuery<Options>(REPORT_ROOT + '/options')
-  const params = new URLSearchParams({ ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), category, page: String(page), page_size: '12' })
-  const list = useJsonQuery<ListData>(`${REPORT_ROOT}?${params}`, tab === 'reports')
+  const params = new URLSearchParams({ ...Object.fromEntries(Object.entries({ ...filters, ...appliedSearch }).filter(([, value]) => value)), category, page: String(page), page_size: '12' })
+  const list = useJsonQuery<ListData>(`${REPORT_ROOT}?${params}`, tab === 'reports' && !searchPending)
+  const data = searchPending || list.error ? undefined : list.data
   const close = () => { setModal(null); if (view === 'create') navigate('/admin/reports', { replace: true }) }
-  const changed = async (message: string) => { close(); setNotice(message); setSelection(new Map()); await cache.invalidateQueries({ predicate: query => query.queryKey.some(key => typeof key === 'string' && (key.includes('report-management') || key.includes('exam-management'))) }) }
-  const filter = (key: keyof typeof filters, value: string) => { setFilters(previous => ({ ...previous, [key]: value, ...(key === 'exam_id' ? { grade: '', cls: '', subject: '' } : key === 'grade' ? { cls: '' } : {}) })); setPage(1) }
-  const changeCategory = (next: string) => {
-    setCategory(next)
-    setFilters(previous => ({ ...previous, report_type: '', subject: (next === 'essay' ? ESSAY_SUBJECTS : reportSubjects).includes(previous.subject) ? previous.subject : '' }))
-    setPage(1); setSelection(new Map())
-  }
+  const changed = async (message: string) => { close(); setNotice(message); setSelection(new Map()); await cache.invalidateQueries({ predicate: query => query.queryKey.some(key => typeof key === 'string' && (key.includes('report-management') || key.includes('exam-management') || key.startsWith('/platform/management/students/'))) }) }
+  const filter = (key: keyof typeof filters, value: string) => { setFilters(previous => ({ ...previous, [key]: value, ...(key === 'grade' ? { cls: '' } : {}) })); setPage(1); setSelection(new Map()) }
+  const changeCategory = (next: string) => { setCategory(next); setPage(1); setSelection(new Map()) }
   const switchTab = (next: string) => { setTab(next); setPage(1); setSelection(new Map()); setNotice('') }
-  const reset = () => { setFilters(emptyFilters); setPage(1) }
+  const reset = () => { setFilters(emptyFilters); setAppliedSearch({ search: '', exam_search: '' }); setPage(1); setSelection(new Map()) }
   const toggle = (report: ReportRecord, checked: boolean) => setSelection(previous => { const next = new Map(previous); if (checked) next.set(report.id, report); else next.delete(report.id); return next })
-  const examFacets = options.data?.exams.filter(exam => !filters.exam_id || exam.id === filters.exam_id) || []
-  const reportSubjects = [...new Set([...(list.data?.facets.subjects || []), ...examFacets.flatMap(exam => exam.subject_names || [])])].sort()
-  const subjects = category === 'essay' ? ESSAY_SUBJECTS : reportSubjects
-  const grades = [...new Set([...(list.data?.facets.grades || []), ...examFacets.flatMap(exam => exam.grades || [])])].sort()
-  const classes = [...new Set([...(list.data?.facets.classes || []), ...examFacets.flatMap(exam => exam.classes || [])])].filter(cls => !filters.grade || cls.startsWith(filters.grade + '|')).sort()
+  const examItems = (options.data?.exams || []).map(exam => ({ value: exam.id, label: exam.name, detail: exam.exam_code, search: exam.name.replace(/\s+/g, ''), exam }))
+  const matchedExams = fuzzyMatches(examItems, examSearch).map(item => item.exam)
+  const initialExam = examSearch && matchedExams.length === 1 ? matchedExams[0].id : ''
+  const subjects = [...new Set([filters.subject, ...(data?.facets.subjects || []), ...matchedExams.flatMap(exam => exam.subject_names || [])])].filter(Boolean).sort()
+  const grades = [...new Set([filters.grade, ...(data?.facets.grades || []), ...matchedExams.flatMap(exam => exam.grades || [])])].filter(Boolean).sort()
+  const classes = [...new Set([filters.cls, ...(data?.facets.classes || []), ...matchedExams.flatMap(exam => exam.classes || [])])].filter(cls => cls && (!filters.grade || cls.startsWith(filters.grade + '|'))).sort()
   return <AppShell eyebrow="业务生产 / 学校范围"><section className="report-workbench" aria-label="报告管理"><div className="shell">
     <div className="crumb">业务生产 / 学校范围</div><h1>报告管理</h1>
     <Notice kind="success">{notice}</Notice><div className="card">
-      {tab === 'reports' ? <><div className="toolbar"><div className="actions"><h2>报告维护</h2><span className="stat-inline">共 {list.data?.counts.all || 0} 份报告</span></div><div className="actions"><button className="btn" onClick={() => switchTab('logs')}>操作记录</button><button className="btn" onClick={() => setModal({ kind: 'access' })}>核对查询权限</button>{writable && <button className="btn primary" onClick={() => { setNotice(''); setModal({ kind: 'upload' }) }}>＋ 上传报告</button>}</div></div>
-        <div className="segmented" role="tablist" aria-label="报告类别">{[['', '全部报告'], ['diagnostic', '诊断报告'], ['essay', '作文批改报告']].map(([key, label]) => <button key={key} role="tab" aria-selected={category === key} className={category === key ? 'on' : ''} onClick={() => changeCategory(key)}>{label} <span className="muted">{list.data?.counts[key || 'all'] || 0}</span></button>)}</div>
-        <div className="filters"><input className="control search" aria-label="搜索报告" placeholder="搜索报告ID / 对象 / 文件名" value={filters.search} onChange={e => filter('search', e.target.value)} /><select className="control" aria-label="考试筛选" value={filters.exam_id} onChange={e => filter('exam_id', e.target.value)}><option value="">全部考试</option>{options.data?.exams.map(exam => <option key={exam.id} value={exam.id}>{exam.name} · {exam.exam_code}</option>)}</select>
-          <select className="control" aria-label="报告类型筛选" value={filters.report_type} onChange={e => filter('report_type', e.target.value)}><option value="">全部报告类型</option>{Object.entries(REPORT_TYPES).filter(([key]) => category === 'essay' ? key === 'essay' : category === 'diagnostic' ? key !== 'essay' : true).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+      {tab === 'reports' ? <><div className="toolbar"><div className="actions"><h2>报告维护</h2><span className="stat-inline" aria-live="polite">共 {data?.total ?? '—'} 份报告</span></div><div className="actions"><button className="btn" onClick={() => switchTab('logs')}>操作记录</button><button className="btn" onClick={() => setModal({ kind: 'access' })}>核对查询权限</button>{writable && <button className="btn primary" onClick={() => { setNotice(''); setModal({ kind: 'upload' }) }}>＋ 上传报告</button>}</div></div>
+        <div className="segmented" role="tablist" aria-label="报告类别">{[['', '全部报告'], ['diagnostic', '诊断报告'], ['essay', '作文批改报告']].map(([key, label]) => <button key={key} role="tab" aria-selected={category === key} className={category === key ? 'on' : ''} onClick={() => changeCategory(key)}>{label} <span className="muted">{data?.counts[key || 'all'] ?? '—'}</span></button>)}</div>
+        <div className="filters"><input className="control search" type="search" maxLength={200} aria-label="搜索报告" placeholder="搜索报告ID / 对象 / 文件名" value={filters.search} onChange={e => filter('search', e.target.value)} /><input className="control exam-search" type="search" maxLength={200} aria-label="考试筛选" placeholder="输入考试名称 / 考试ID" value={filters.exam_search} onChange={e => filter('exam_search', e.target.value)} />
+          <select className="control" aria-label="报告类型筛选" value={filters.report_type} onChange={e => filter('report_type', e.target.value)}><option value="">全部报告类型</option>{Object.entries(REPORT_TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
           {(['subject', 'grade', 'cls'] as const).map((key, i) => <select key={key} className="control" aria-label={['全部科目', '全部年级', '全部班级'][i]} value={filters[key]} onChange={e => filter(key, e.target.value)}><option value="">{['全部科目', '全部年级', '全部班级'][i]}</option>{[subjects, grades, classes][i].map(value => <option key={value} value={value}>{value.replace('|', ' ')}</option>)}</select>)}<button className="btn small" onClick={reset}>重置</button>
         </div><div className="selected-bar"><span className="muted">{selection.size ? `已选 ${selection.size} 份` : '可按报告对象、考试和科目筛选'}</span>{writable && <div className="actions">{!!selection.size && <button className="btn quiet" onClick={() => setSelection(new Map())}>清空选择</button>}<button className="btn small danger" disabled={!selection.size} onClick={() => setModal({ kind: 'delete', reports: [...selection.values()] })}>删除所选</button></div>}</div>
-        <QueryFeedback query={list} /><QueryFeedback query={options} />{list.data && !list.error && <><div className="table-wrap"><table><thead><tr><th className="checkcol">{writable && <input type="checkbox" aria-label="选择当前页全部报告" checked={!!list.data.items.length && list.data.items.every(r => selection.has(r.id))} onChange={e => { const next = new Map(selection); list.data!.items.forEach(r => { if (e.target.checked) next.set(r.id, r); else next.delete(r.id) }); setSelection(next) }} />}</th>{['报告 / 类别', '所属考试', '科目', '报告对象', '当前文件', '更新时间', '操作'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
-          {list.data.items.map(report => <tr key={report.id}><td className="checkcol">{writable && <input type="checkbox" aria-label={`选择 ${report.report_code}`} checked={selection.has(report.id)} onChange={e => toggle(report, e.target.checked)} />}</td><td className="wrap"><strong>{report.type_name}</strong><span className={`pill ${report.category === 'essay' ? 'green' : ''}`}>{report.category_name}</span><div className="sub">{report.report_code}</div></td><td className="wrap">{report.exam_name}<div className="sub">{report.exam_code}</div></td><td>{report.subject_names.join('、')}</td><td className="wrap">{report.target_label}</td><td className="wrap">{report.file.filename}<div className="sub">v{report.version} · {fileSize(report.file.file_size)}</div></td><td className="muted mono">{reportDate(report.updated_at)}</td><td><div className="actions"><button className="btn quiet" onClick={() => setModal({ kind: 'detail', report })}>查看</button>{writable && <><button className="btn quiet" onClick={() => setModal({ kind: 'replace', report })}>替换</button><button className="btn quiet" onClick={() => setModal({ kind: 'delete', reports: [report] })}>删除</button></>}</div></td></tr>)}
-          {!list.data.items.length && <tr><td colSpan={8}><div className="empty">没有匹配的报告<br /><button className="btn quiet" onClick={reset}>清除筛选</button></div></td></tr>}
-        </tbody></table></div><Paging page={page} total={list.data.total} change={setPage} /></>}
+        {searchPending ? <p className="empty" role="status">正在搜索…</p> : <QueryFeedback query={list} />}<QueryFeedback query={options} />{data && <><div className="table-wrap"><table><thead><tr><th className="checkcol">{writable && <input type="checkbox" aria-label="选择当前页全部报告" checked={!!data.items.length && data.items.every(r => selection.has(r.id))} onChange={e => { const next = new Map(selection); data.items.forEach(r => { if (e.target.checked) next.set(r.id, r); else next.delete(r.id) }); setSelection(next) }} />}</th>{['报告 / 类别', '所属考试', '科目', '报告对象', '当前文件', '更新时间', '操作'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
+          {data.items.map(report => <tr key={report.id}><td className="checkcol">{writable && <input type="checkbox" aria-label={`选择 ${report.report_code}`} checked={selection.has(report.id)} onChange={e => toggle(report, e.target.checked)} />}</td><td className="wrap"><strong>{report.type_name}</strong><span className={`pill ${report.category === 'essay' ? 'green' : ''}`}>{report.category_name}</span><div className="sub">{report.report_code}</div></td><td className="wrap">{report.exam_name}<div className="sub">{report.exam_code}</div></td><td>{report.subject_names.join('、')}</td><td className="wrap">{report.target_label}</td><td className="wrap">{report.file.filename}<div className="sub">v{report.version} · {fileSize(report.file.file_size)}</div></td><td className="muted mono">{reportDate(report.updated_at)}</td><td><div className="actions"><button className="btn quiet" onClick={() => setModal({ kind: 'detail', report })}>查看</button>{writable && <><button className="btn quiet" onClick={() => setModal({ kind: 'replace', report })}>替换</button><button className="btn quiet" onClick={() => setModal({ kind: 'delete', reports: [report] })}>删除</button></>}</div></td></tr>)}
+          {!data.items.length && <tr><td colSpan={8}><div className="empty">没有匹配的报告<br /><button className="btn quiet" onClick={reset}>清除筛选</button></div></td></tr>}
+        </tbody></table></div><Paging page={page} total={data.total} change={setPage} /></>}
       </> : <ReportLogs back={() => switchTab('reports')} />}
     </div>
-    {modal?.kind === 'upload' && <ReportUpload exams={options.data?.exams || []} initialExam={filters.exam_id} close={close} saved={changed} />}
+    {modal?.kind === 'upload' && <ReportUpload exams={options.data?.exams || []} initialExam={initialExam} close={close} saved={changed} />}
     {modal?.kind === 'detail' && <ReportDetail report={modal.report} close={close} replace={() => setModal({ kind: 'replace', report: modal.report })} remove={() => setModal({ kind: 'delete', reports: [modal.report] })} writable={writable} />}
     {modal?.kind === 'replace' && <ReportReplace report={modal.report} close={close} saved={changed} />}
     {modal?.kind === 'delete' && <ReportDelete reports={modal.reports} close={close} saved={changed} />}
-    {modal?.kind === 'access' && <ReportAccess exams={options.data?.exams || []} initialExam={filters.exam_id} close={close} />}
+    {modal?.kind === 'access' && <ReportAccess exams={options.data?.exams || []} initialExam={initialExam} close={close} />}
   </div></section></AppShell>
 }
 

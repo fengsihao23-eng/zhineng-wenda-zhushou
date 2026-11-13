@@ -4,7 +4,7 @@ import hashlib
 import io
 import unicodedata
 from uuid import uuid4
-from sqlalchemy import select, delete, update
+from sqlalchemy import and_, select, delete, update
 from sqlalchemy.orm import defer
 from app.core.errors import ApiError
 from app.db.models import School, User, Student, Exam, Role, UserRole
@@ -383,23 +383,106 @@ async def detail(db, actor, identifier):
     return {**record(report, files[0]), "versions": [file_meta(file) for file in files]}
 
 
-async def listing(db, actor, category="", exam_id=None, report_type="", subject="", grade="", cls="", search="", page=1, page_size=12):
-    pairs = (await db.execute(select(ManagedReport, ReportFile).options(defer(ReportFile.content)).join(ReportFile,
-        (ReportFile.report_id == ManagedReport.id) & (ReportFile.version == ManagedReport.version)).where(
-        ManagedReport.school_id == actor.school_id, ReportFile.school_id == actor.school_id, ManagedReport.status == "current")
-        .order_by(ManagedReport.updated_at.desc(), ManagedReport.id))).all()
-    records = [record(report, file) for report, file in pairs]
-    terms = unicodedata.normalize("NFKC", search).casefold().split()
-    filtered = [r for r in records if (not category or r["category"] == category) and (not exam_id or r["exam_id"] == str(exam_id))
-        and (not report_type or r["report_type"] == report_type) and (not subject or subject in r["subject_names"])
-        and (not grade or grade in r["grades"]) and (not cls or cls in r["classes"])
-        and all(term in unicodedata.normalize("NFKC", " ".join([r["report_code"], r["file"]["filename"], r["target_label"], r["type_name"], r["exam_name"]])).casefold() for term in terms)]
-    facet_records = [r for r in records if not exam_id or r["exam_id"] == str(exam_id)]
-    return {"items": filtered[(page - 1) * page_size:page * page_size], "total": len(filtered), "page": page, "page_size": page_size,
-        "counts": {"all": len(records), "diagnostic": sum(r["category"] == "diagnostic" for r in records), "essay": sum(r["category"] == "essay" for r in records)},
-        "facets": {"subjects": sorted({s for r in facet_records for s in r["subject_names"]}),
-                   "grades": sorted({g for r in facet_records for g in r["grades"]}),
-                   "classes": sorted({c for r in facet_records for c in r["classes"] if not grade or c.startswith(grade + "|")})}}
+def current_reports_query(school_id, *columns):
+    return select(*columns).select_from(ManagedReport).join(ReportFile, and_(
+        ReportFile.report_id == ManagedReport.id, ReportFile.school_id == ManagedReport.school_id,
+        ReportFile.version == ManagedReport.version)).where(
+        ManagedReport.school_id == school_id, ManagedReport.status == "current")
+
+
+def search_text(*values):
+    return unicodedata.normalize("NFKC", " ".join(str(v) for v in values if v is not None)).casefold()
+
+
+async def listing(db, actor, category="", exam_id=None, report_type="", subject="", grade="", cls="", search="", page=1, page_size=12, *, exam_search=""):
+    # Read only the fields needed by the filters for the whole school. Large
+    # attribution snapshots and PDF data are not needed to count matches.
+    attr = ManagedReport.attribution
+    query = current_reports_query(actor.school_id, ManagedReport.id, ManagedReport.category, ManagedReport.report_type,
+        ManagedReport.exam_id, ManagedReport.report_code, ReportFile.filename, Exam.name.label("current_exam_name"),
+        Exam.external_exam_id.label("current_exam_code"),
+        *[attr[key].as_string().label(key) for key in ("exam_name", "exam_code", "target_label", "type_name")],
+        *[attr[key].label(key) for key in ("subject_names", "grades", "classes")]).join(Exam, and_(
+            Exam.id == ManagedReport.exam_id, Exam.school_id == ManagedReport.school_id))
+    if exam_id is not None:
+        query = query.where(ManagedReport.exam_id == exam_id)
+    rows = (await db.execute(query.order_by(ManagedReport.updated_at.desc(), ManagedReport.id))).all()
+    terms, exam_terms = search_text(search).split(), search_text(exam_search).split()
+    counts = {"all": 0, "diagnostic": 0, "essay": 0}
+    facets = {"subjects": set(), "grades": set(), "classes": set()}
+    matched = []
+    for row in rows:
+        if exam_terms:
+            exam_fields = (row.exam_name, row.exam_code, row.current_exam_name, row.current_exam_code, row.exam_id)
+            exam_text = " ".join("".join(search_text(field).split()) for field in exam_fields)
+            if not all(term in exam_text for term in exam_terms):
+                continue
+        facets["subjects"].update(row.subject_names)
+        facets["grades"].update(row.grades)
+        facets["classes"].update(c for c in row.classes if not grade or c.startswith(grade + "|"))
+        if ((report_type and row.report_type != report_type) or (subject and subject not in row.subject_names)
+                or (grade and grade not in row.grades) or (cls and cls not in row.classes)):
+            continue
+        if terms and not all(term in search_text(row.report_code, row.filename, row.target_label, row.type_name, row.exam_name) for term in terms):
+            continue
+        # Each tab shows what it would return with these filters. Only the
+        # selected category constrains the list, total and pagination.
+        counts["all"] += 1
+        if row.category in ("diagnostic", "essay"):
+            counts[row.category] += 1
+        if not category or row.category == category:
+            matched.append(row.id)
+    page_ids = matched[(page - 1) * page_size:page * page_size]
+    items = {}
+    if page_ids:
+        pairs = await db.execute(current_reports_query(actor.school_id, ManagedReport, ReportFile)
+            .options(defer(ReportFile.content)).where(ManagedReport.id.in_(page_ids)))
+        items = {r.id: record(r, f) for r, f in pairs}
+    return {"items": [items[rid] for rid in page_ids if rid in items], "total": len(matched), "page": page, "page_size": page_size,
+            "counts": counts, "facets": {key: sorted(values) for key, values in facets.items()}}
+
+
+def can_read_student_reports(actor, school_id):
+    return actor.school_id == school_id and any(actor.has_role(role) for role in ("SCHOOL_ADMIN", "QA", "TEACHER"))
+
+
+def student_report_conditions(student_id):
+    return (ManagedReport.target_key == str(student_id), ManagedReport.report_type.in_(("student", "essay")))
+
+
+async def student_report_allowed(db, actor, report, grant_cache):
+    if report.attribution.get("kind") != "student":
+        return False
+    if actor.has_role("SCHOOL_ADMIN") or actor.has_role("QA"):
+        return True
+    if report.exam_id not in grant_cache:
+        grant_cache[report.exam_id] = await grants(db, actor, report.exam_id, "teacher", actor.user_id)
+    return access_decision(report, "teacher", actor.user_id, grant_cache[report.exam_id])[0]
+
+
+async def student_reports(db, actor, student):
+    if not can_read_student_reports(actor, student.school_id):
+        return None
+    rows = await db.execute(current_reports_query(student.school_id, ManagedReport, ReportFile).options(defer(ReportFile.content))
+        .where(*student_report_conditions(student.id)).order_by(ManagedReport.updated_at.desc(), ManagedReport.id))
+    items, grant_cache = [], {}
+    for report, file in rows:
+        if await student_report_allowed(db, actor, report, grant_cache):
+            attr = report.attribution
+            items.append({**data(report, "id", "report_code", "updated_at", "version"),
+                          **{key: attr[key] for key in ("exam_name", "exam_code", "type_name", "subject_names")},
+                          "file": data(file, "filename", "page_count")})
+    return items
+
+
+async def student_report_file(db, actor, student, report_id, version):
+    if not can_read_student_reports(actor, student.school_id):
+        fail("报告不存在或无权查看。", "REPORT_NOT_AVAILABLE", 404)
+    report = await db.scalar(select(ManagedReport).where(ManagedReport.id == report_id, ManagedReport.school_id == student.school_id,
+        ManagedReport.status == "current", ManagedReport.version == version, *student_report_conditions(student.id)))
+    if report is None or not await student_report_allowed(db, actor, report, {}):
+        fail("报告不存在、版本已变化或当前无权查看。", "REPORT_NOT_AVAILABLE", 404)
+    return report, await current_file(db, actor, report, version, include_content=True)
 
 
 async def replace(db, actor, identifier, body, key):

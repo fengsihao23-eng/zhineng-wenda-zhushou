@@ -88,11 +88,13 @@ async def access_check(exam_id: UUID, kind: Literal["teacher", "student"], recip
 
 @router.get("")
 async def listing(category: Literal["", "diagnostic", "essay"] = "", exam_id: UUID | None = None,
+                  exam_search: str = Query("", max_length=200),
                   report_type: str = Query("", max_length=30), subject: str = Query("", max_length=100),
                   grade: str = Query("", max_length=100), cls: str = Query("", max_length=250), search: str = Query("", max_length=200),
                   page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=100),
                   actor=Depends(admin_reader), db: AsyncSession = Depends(get_db)):
-    return await label_school_rows(db, actor, await service.listing(db, actor, category, exam_id, report_type, subject, grade, cls, search, page, page_size))
+    return await label_school_rows(db, actor, await service.listing(db, actor, category, exam_id, report_type, subject, grade, cls,
+                                                                  search, page, page_size, exam_search=exam_search))
 
 
 @router.post("/delete")
