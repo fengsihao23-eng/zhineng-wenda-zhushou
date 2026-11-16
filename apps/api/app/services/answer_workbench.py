@@ -795,7 +795,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             # the exam's authorized database rows. Publish it only after the
             # same source and account checks that protect a regular answer.
             refs = [ref for ref in refs if ref['kind'] == 'score']
-            text = '已核对「' + '」、「'.join(dict.fromkeys(row['exam'] for row in table)) + '」的已导入成绩，详见下表。'
+            text = '「' + '」、「'.join(dict.fromkeys(row['exam'] for row in table)) + '」中，当前账号可查看的已录入成绩如下。'
             if re.search('排名|名次', query):
                 for row in raw_data:
                     ranks = '、'.join(label + '第' + str(row[key]) + '名' for key, label in

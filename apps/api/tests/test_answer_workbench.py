@@ -417,13 +417,19 @@ async def test_score_questions_read_matching_authorized_report_pages_and_followu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('title', ['阳江高级中学2026-2027学年第一学期高一练习（二）', '阳江高级中学2026-2027第一学期初高中衔接适应考试（高一）'])
-async def test_named_exam_score_fallback_and_follow_up(client, test_db, actors, setup, monkeypatch, title):
+@pytest.mark.parametrize('title, math_authorized', [
+    ('阳江高级中学2026-2027学年第一学期高一练习（二）', False),
+    ('阳江高级中学2026-2027第一学期初高中衔接适应考试（高一）', True),
+])
+async def test_named_exam_score_fallback_and_follow_up(client, test_db, actors, setup, monkeypatch, title, math_authorized):
     exam, _, _ = await import_score(client, setup['exam'], subject_index=1)
     saved_exam = await test_db.get(Exam, UUID(exam['id']))
     saved_exam.name = title
     test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=saved_exam.id, recipient_kind='student',
         recipient_id=actors['student'].id, student_id=actors['student'].id, subject_id=UUID(exam['subjects'][1]['subject_id']), content_type='student'))
+    if not math_authorized:
+        await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'student',
+            ExamQueryGrant.subject_id == UUID(exam['subjects'][0]['subject_id'])))
     await test_db.commit()
 
     async def fabricated(**kwargs):
@@ -434,16 +440,19 @@ async def test_named_exam_score_fallback_and_follow_up(client, test_db, actors, 
     session = await post(client, '/mini/ask', {'question': '查看'+title+'成绩'})
     answer = session['messages'][-1]
     assert not answer['fallback'] and title in answer['text'] and '199' not in answer['text']
-    assert {r['subject'] for r in answer['table']} == {'语文','数学'}
+    assert {r['subject'] for r in answer['table']} == ({'语文','数学'} if math_authorized else {'语文'})
     assert {r['examId'] for r in answer['sources']} == {exam['id']}
     follow_up = await post(client, '/mini/ask', {'question': '那我语文考得怎样', 'session_id': session['id']})
     assert [r['subject'] for r in follow_up['messages'][-1]['table']] == ['语文']
     assert follow_up['messages'][-1]['sources'][0]['examId'] == exam['id']
+    if not math_authorized:
+        denied = await post(client, '/mini/ask', {'question': '那我数学考得怎样', 'session_id': session['id']})
+        assert denied['messages'][-1]['fallback'] and not denied['messages'][-1]['sources']
 
     await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'student'))
     await test_db.commit()
     state = (await client.get(ROOT+'/mini/state')).json()
-    assert all(m['restricted'] for m in state['sessions'][0]['messages'] if m['role']=='assistant')
+    assert all(m['restricted'] for m in state['sessions'][0]['messages'][1:4:2])
 
 
 @pytest.mark.asyncio
