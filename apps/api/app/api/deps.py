@@ -25,11 +25,13 @@ class AuthenticatedUser:
         school_id: UUID,
         username: str,
         roles: list[str],
+        wechat_role: str | None = None,
     ):
         self.user_id = user_id
         self.school_id = school_id
         self.username = username
         self.roles = roles
+        self.wechat_role = wechat_role
 
     @property
     def id(self) -> UUID:
@@ -134,6 +136,18 @@ async def get_current_user(
         )
     )
     roles = [code for code in role_result.scalars().all() if code]
+    wechat_role = payload.get("wechat_role")
+    if wechat_role:
+        path = request.url.path
+        root = "/api/v1/answer-workbench"
+        allowed = path == "/api/v1/auth/me" or path.startswith((root+"/mini/", root+"/sources/", root+"/reports/"))
+        if path == root+"/tickets" or path.startswith(root+"/tickets/"):
+            route = getattr(request.scope.get("route"), "path", "")
+            allowed = ((request.method == "GET" and "management" not in request.query_params) or
+                       (request.method == "POST" and (route == root+"/tickets" or request.path_params.get("action") in {"read", "append", "close"})))
+        if not allowed or wechat_role not in {"teacher", "student"} or wechat_role.upper() not in roles:
+            raise HTTPException(status_code=403, detail="小程序登录仅可使用所选账号的个人功能。")
+        roles = [wechat_role.upper()]
     from app.services.administrator_audit import bind_request
     bind_request(request, db, user, roles)
     enforce_platform_admin_route(request, roles)
@@ -154,6 +168,7 @@ async def get_current_user(
         school_id=user.school_id,
         username=user.username,
         roles=roles,
+        wechat_role=wechat_role,
     )
 
 

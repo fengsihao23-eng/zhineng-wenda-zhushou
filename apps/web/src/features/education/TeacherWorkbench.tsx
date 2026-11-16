@@ -62,6 +62,22 @@ export function Steps({ labels, step }: { labels: string[]; step: number }) {
   return <ol className="teacher-steps" aria-label="办理进度">{labels.map((label, index) => <li key={label} aria-current={index + 1 === step ? "step" : undefined} className={index + 1 === step ? "active" : index + 1 < step ? "done" : ""}>{index + 1}. {label}</li>)}</ol>;
 }
 
+export function ResetRosterPassword({ kind, row, onClose }: { kind: "teachers" | "students"; row: Row; onClose: () => void }) {
+  const action = useAction();
+  return <TeacherDialog title="重置密码" busy={action.isPending} onClose={onClose} footer={action.isSuccess ? <button onClick={onClose}>完成</button> : <>
+    <button disabled={action.isPending} onClick={onClose}>取消</button>
+    <button className="teacher-primary" disabled={action.isPending} onClick={() => action.mutate({ path: `/roster/${kind}/records/${row.id}/reset-password`, body: {} })}>
+      {action.isPending ? "正在重置…" : "确认重置密码"}
+    </button>
+  </>}>
+    <p><strong>{row.name}</strong> · {row.username}</p>
+    {action.isSuccess ? <p role="status" className="teacher-alert teacher-alert--ok">{action.data.message}</p> : <>
+      <p>恢复学校为此账号发放的初始密码。当前登录会失效，再登录时需先修改密码。</p>
+      <ActionError action={action} />
+    </>}
+  </TeacherDialog>;
+}
+
 export function TeacherWorkbench() {
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
@@ -73,6 +89,7 @@ export function TeacherWorkbench() {
   const chosen = selection.key === selectionKey ? selection.rows : [];
   const [archive, setArchive] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row[] | null>(null);
+  const [resetting, setResetting] = useState<Row | null>(null);
   const [notice, setNotice] = useState("");
   const query = useJsonQuery<PageData>(`${BASE}/roster/teachers/records?${new URLSearchParams({ search, class_name: className, page: String(pagination.page), page_size: String(pagination.pageSize) })}`);
   const visible = (query.data?.items || []).filter(row => row.id !== getUserInfo()?.user_id);
@@ -109,12 +126,13 @@ export function TeacherWorkbench() {
       </tr></thead><tbody>{query.data?.items.map(row => <tr key={row.id}>
         {canWrite() && <td className="teacher-check"><input type="checkbox" aria-label={`选择教师${row.name}`} disabled={row.id === getUserInfo()?.user_id || query.isFetching} checked={chosen.some(item => item.id === row.id)} onChange={e => setSelection({ key: selectionKey, rows: e.target.checked ? [...chosen, row] : chosen.filter(item => item.id !== row.id) })} /></td>}
         <td><strong>{row.name}</strong><small>{row.username}</small></td><td title="平台唯一ID，与登录账号独立">{row.platform_id}</td><td>{row.class_name || "—"}</td><td>{maskedPhone(row.phone || "")}<small>{(row.duties || []).filter((d: string) => d !== "SCHOOL_VIEWER").map((d: string) => roleNames[d] || d).join("、")}</small></td>
-        <td><div className="teacher-row-actions"><button onClick={() => setArchive(row)}>查看档案</button>{canWrite() && <button className="teacher-danger" disabled={row.id === getUserInfo()?.user_id} onClick={() => setDeleting([row])}>删除</button>}</div></td>
+        <td><div className="teacher-row-actions"><button onClick={() => setArchive(row)}>查看档案</button>{canWrite() && <><button className="teacher-danger" disabled={row.id === getUserInfo()?.user_id} onClick={() => setDeleting([row])}>删除</button>{row.can_reset_password && row.id !== getUserInfo()?.user_id && <button onClick={() => setResetting(row)}>重置密码</button>}</>}</div></td>
       </tr>)}</tbody></table></div>
     </QueryState>
     {query.data && !query.error && <Pager {...pagination} total={query.data.total} />}
     {archive && <TeacherDialog title="教师档案详情" drawer onClose={() => setArchive(null)} footer={<><button onClick={() => setArchive(null)}>关闭</button>{canWrite() && <button className="teacher-danger" disabled={archive.id === getUserInfo()?.user_id} onClick={() => { setDeleting([archive]); setArchive(null); }}>删除该教师</button>}</>}><Snapshot fields={archive.fields || {}} name={archive.name} id={archive.platform_id} /></TeacherDialog>}
     {deleting && <DeleteTeachers rows={deleting} onClose={() => setDeleting(null)} onDone={result => { setSelection({ key: selectionKey, rows: [] }); setNotice(result.message); }} onTask={id => { setDeleting(null); open("task", id); }} />}
+    {resetting && <ResetRosterPassword kind="teachers" row={resetting} onClose={() => setResetting(null)} />}
     {(view === "records" || view === "deletions") && <OperationRecords initialTab={view === "deletions" ? "deletions" : "imports"} onClose={close} onBatch={id => open("batch", id)} onTask={id => open("task", id)} />}
     {view === "import" && <ImportWizard onClose={close} onComplete={() => { setNotice("教师导入已完成，列表已更新。"); }} />}
     {view === "batch" && batchId && <BatchReceipt id={batchId} onClose={close} onTask={id => open("task", id)} />}

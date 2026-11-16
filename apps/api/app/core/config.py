@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
+    # One WeChat mini program per deployment. AppSecret is server-only.
+    WECHAT_MINIPROGRAM_APP_ID: str = ""
+    WECHAT_MINIPROGRAM_APP_SECRET: str = ""
+
     # CORS 配置
     CORS_ORIGINS: Union[str, List[str]] = "http://localhost:3000,http://localhost"
 

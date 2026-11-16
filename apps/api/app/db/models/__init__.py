@@ -8,6 +8,7 @@ from app.db.models.school import School
 from app.db.models.security import TokenRevocation
 from app.db.models.administrator import AdministratorInvitation
 from app.db.models.user import User, Role, UserRole
+from app.db.models.wechat import WeChatBinding
 from app.db.models.student import Student
 from app.db.models.student_roster import StudentYearClass, StudentExamPlacement, StudentWorkflowTask
 from app.db.models.teaching import TeachingAssignment
@@ -47,6 +48,7 @@ __all__ = [
     "User",
     "Role",
     "UserRole",
+    "WeChatBinding",
     "Student",
     "StudentYearClass",
     "StudentExamPlacement",

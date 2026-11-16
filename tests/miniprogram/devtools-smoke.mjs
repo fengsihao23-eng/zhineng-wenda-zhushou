@@ -53,6 +53,7 @@ try{
   }
   await mini.callWxMethod('removeStorageSync','subject-assistant.auth.v1')
   let page=await mini.reLaunch('/pages/workbench/index')
+  await ready(page,'#testPasswordLogin');await (await page.$('#testPasswordLogin')).tap()
   await ready(page,'#account')
   await capture('01-login.png')
   await (await page.$('#account')).input(fixture.users.teacher2)
@@ -122,7 +123,7 @@ try{
   await mini.mockWxMethod('showModal',{confirm:true,cancel:false})
   await (await page.$('#closeTicket')).tap();await ready(page,async()=>await page.data('ticket.status')==='已关闭' && !await page.data('busy'))
   await mini.restoreWxMethod('showModal')
-  await page.callMethod('logout');await ready(page,'#account')
+  await page.callMethod('logout');await ready(page,'#testPasswordLogin');await (await page.$('#testPasswordLogin')).tap();await ready(page,'#account')
   await (await page.$('#account')).input(fixture.users.student);await (await page.$('#password')).input(fixture.password);await (await page.$('#login')).tap()
   await ready(page,async()=>await page.data('view')==='chat' && !await page.data('busy'))
   assert.equal(await page.data('identity.role'),'student')

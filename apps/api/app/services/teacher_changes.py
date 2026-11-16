@@ -237,6 +237,7 @@ async def _apply_task_rows(db, actor, item, task, mapping, by_id, originals, has
         user.username, user.display_name, user.phone, user.status = username, values["教师姓名"].strip(), values["手机号码"] or None, "active"
         user.account_type = "teacher"
         user.password_hash = hashes.get(number) or await run_in_threadpool(get_password_hash, username)
+        user.initial_password_hash = user.password_hash
         user.must_change_password = True
         user.password_version += 1
         # Retain historical grants with their original identity; rebuild current scope.

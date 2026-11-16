@@ -38,8 +38,7 @@ export function Login() {
     <div className="login-container">
       <div className="login-box">
         <div className="login-header">
-          <h1>智能问答助手</h1>
-          <p>学生成绩智能分析系统</p>
+          <h1>学情数据管理后台</h1>
         </div>
 
         <form onSubmit={handleSubmit} className="login-form">

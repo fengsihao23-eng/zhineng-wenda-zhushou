@@ -82,6 +82,22 @@ def account_kind(user, roles):
     return next((kind for role, kind in (("TEACHER", "teacher"), ("STUDENT", "student"), ("PARENT", "parent")) if role in roles), "general")
 
 
+def login_response(user, roles, student, *, wechat_role=None, phone_mask=None):
+    token_data = {"sub": str(user.id), "username": user.username, "school_id": str(user.school_id),
+                  "roles": roles, "password_version": user.password_version, "sid": str(uuid4()),
+                  "session_exp": int((datetime.now(timezone.utc) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)).timestamp())}
+    if student:
+        token_data["student_id"] = str(student.id)
+    if wechat_role:
+        token_data["wechat_role"] = wechat_role
+    return LoginResponse(access_token=create_access_token(token_data), refresh_token=create_refresh_token(token_data),
+        expires_in=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user={"id": str(user.id), "username": user.username, "display_name": user.display_name or user.username,
+              "roles": roles, "account_type": wechat_role or account_kind(user, roles), "student_id": str(student.id) if student else None,
+              "must_change_password": user.must_change_password,
+              **({"login_method": "wechat", "phone_mask": phone_mask} if wechat_role else {})})
+
+
 @router.post("/login", response_model=LoginResponse)
 async def login(
     request: LoginRequest,
@@ -162,23 +178,6 @@ async def login(
     )
     student = student_result.scalar_one_or_none()
 
-    # 生成Token
-    token_data = {
-        "sub": str(user.id),
-        "username": user.username,
-        "school_id": str(user.school_id),
-        "roles": roles,
-        "password_version": user.password_version,
-        "sid": str(uuid4()),
-        "session_exp": int((datetime.now(timezone.utc) + timedelta(days=settings.JWT_REFRESH_TOKEN_EXPIRE_DAYS)).timestamp()),
-    }
-
-    if student:
-        token_data["student_id"] = str(student.id)
-
-    access_token = create_access_token(token_data)
-    refresh_token = create_refresh_token(token_data)
-
     # 更新最后登录时间
     user.last_login_at = datetime.now(timezone.utc)
     if ADMIN_ROLES.intersection(roles):
@@ -186,20 +185,7 @@ async def login(
         event(db, http_request, user.id, "login", user, user.school_id)
     await db.commit()
 
-    return LoginResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        user={
-            "id": str(user.id),
-            "username": user.username,
-            "display_name": user.display_name or user.username,
-            "roles": roles,
-            "account_type": account_kind(user, roles),
-            "student_id": str(student.id) if student else None,
-            "must_change_password": user.must_change_password,
-        }
-    )
+    return login_response(user, roles, student)
 
 
 @router.post("/refresh")
@@ -251,6 +237,13 @@ async def refresh_token(
         )
     )
     student = student_result.scalar_one_or_none()
+    wechat_role = payload.get("wechat_role")
+    if wechat_role:
+        if wechat_role not in ("teacher", "student") or wechat_role.upper() not in roles or (wechat_role == "student" and student is None):
+            raise HTTPException(status_code=401, detail="小程序身份已不可用，请重新授权。")
+        roles = [wechat_role.upper()]
+        if wechat_role == "teacher":
+            student = None
 
     # The unique revocation key atomically consumes the submitted token.
     # Commit before issuing a replacement so a concurrent worker cannot also
@@ -272,6 +265,8 @@ async def refresh_token(
     }
     if student:
         token_data["student_id"] = str(student.id)
+    if wechat_role:
+        token_data["wechat_role"] = wechat_role
 
     await commit_token_revocations(db)
     new_access_token = create_access_token(token_data)

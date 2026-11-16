@@ -103,6 +103,8 @@ def person_view(student, user, school_item, classes):
             "platform_id": str(student.platform_id),
             "status": normalized_status, "original_status": student.status, "status_label": fields["状态"],
             "username": user.username if user else "", "account_enabled": bool(user and user.status == "active"),
+            "can_reset_password": bool(user and user.status == student.status == "active" and user.account_type == "student"
+                                       and (user.initial_password_hash or student.source_system == "roster_excel")),
             "fields": fields, "grade": fields["年级（1-12）"], "class_number": fields["班级号"],
             "class_name": fields["年级（1-12）"] + fields["班级号"], "class_id": str(student.class_id) if student.class_id else None,
             "external_class_id": student.external_class_id}

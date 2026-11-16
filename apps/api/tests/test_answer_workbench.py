@@ -339,8 +339,10 @@ async def test_missing_scope_and_unverifiable_model_values_do_not_read_or_guess(
         calls.append(kwargs)
         return SimpleNamespace(content='你的数学成绩是199分。', text=None)
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=fabricated))
-    failed = await post(client, '/mini/ask', {'question': '我的数学成绩'})
-    assert failed['messages'][-1]['serviceFailure'] and not failed['messages'][-1]['sources']
+    result = await post(client, '/mini/ask', {'question': '我的数学成绩'})
+    answer = result['messages'][-1]
+    assert not answer['fallback'] and '199' not in answer['text']
+    assert answer['table'][0]['score'] == 90 and answer['sources'][0]['kind'] == 'score'
     assert len(calls) == 1
     missing = await post(client, '/mini/ask', {'question': '未上传的未来考试成绩'})
     assert missing['messages'][-1]['fallback'] and not missing['messages'][-1].get('table')
@@ -407,7 +409,41 @@ async def test_score_questions_read_matching_authorized_report_pages_and_followu
         return SimpleNamespace(content='本次数学199分。', text=None)
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=fabricated))
     invalid = await post(client, '/mini/ask', {'question': '我这次考试各科成绩怎么样？'})
-    assert invalid['messages'][-1]['serviceFailure']
+    fallback = invalid['messages'][-1]
+    assert not fallback['fallback'] and '199' not in fallback['text']
+    assert fallback['table'][0]['score'] == 90 and [ref['kind'] for ref in fallback['sources']] == ['score']
+    analysis = await post(client, '/mini/ask', {'question': '那应该怎样复习？', 'session_id': invalid['id']})
+    assert analysis['messages'][-1]['serviceFailure'] and not analysis['messages'][-1]['sources']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('title', ['阳江高级中学2026-2027学年第一学期高一练习（二）', '阳江高级中学2026-2027第一学期初高中衔接适应考试（高一）'])
+async def test_named_exam_score_fallback_and_follow_up(client, test_db, actors, setup, monkeypatch, title):
+    exam, _, _ = await import_score(client, setup['exam'], subject_index=1)
+    saved_exam = await test_db.get(Exam, UUID(exam['id']))
+    saved_exam.name = title
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=saved_exam.id, recipient_kind='student',
+        recipient_id=actors['student'].id, student_id=actors['student'].id, subject_id=UUID(exam['subjects'][1]['subject_id']), content_type='student'))
+    await test_db.commit()
+
+    async def fabricated(**kwargs):
+        return SimpleNamespace(content='总共199分，得分率99.9%。', text=None)
+
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=fabricated))
+    switch(actors, test_db, 'student')
+    session = await post(client, '/mini/ask', {'question': '查看'+title+'成绩'})
+    answer = session['messages'][-1]
+    assert not answer['fallback'] and title in answer['text'] and '199' not in answer['text']
+    assert {r['subject'] for r in answer['table']} == {'语文','数学'}
+    assert {r['examId'] for r in answer['sources']} == {exam['id']}
+    follow_up = await post(client, '/mini/ask', {'question': '那我语文考得怎样', 'session_id': session['id']})
+    assert [r['subject'] for r in follow_up['messages'][-1]['table']] == ['语文']
+    assert follow_up['messages'][-1]['sources'][0]['examId'] == exam['id']
+
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'student'))
+    await test_db.commit()
+    state = (await client.get(ROOT+'/mini/state')).json()
+    assert all(m['restricted'] for m in state['sessions'][0]['messages'] if m['role']=='assistant')
 
 
 @pytest.mark.asyncio

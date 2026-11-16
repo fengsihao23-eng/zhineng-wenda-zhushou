@@ -23,6 +23,7 @@ class User(Base):
     password_version = Column(Integer, nullable=False, default=0, server_default="0")
     phone = Column(String(100))
     password_hash = Column(String(255), nullable=False, comment="密码哈希")
+    initial_password_hash = Column(String(255), comment="档案导入时发放的初始密码哈希")
     display_name = Column(String(100), comment="显示名称")
     status = Column(String(20), nullable=False, default="active", comment="状态")
     last_login_at = Column(DateTime(timezone=True), comment="最后登录时间")

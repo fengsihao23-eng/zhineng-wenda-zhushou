@@ -15,6 +15,7 @@ from app.schemas.roster import RosterKind, RosterUpload, RosterConfirm, RosterAc
 from app.schemas.person_id import PersonReference
 from app.services import roster_workbench as roster
 from app.services import teacher_changes
+from app.services import roster_passwords
 from app.services import student_roster, student_tasks
 from app.db.models.student_roster import StudentWorkflowTask
 from app.schemas.student_roster import StudentTaskCreate, StudentTaskPrepare, StudentTaskConfirm, StudentTaskReview, StudentTaskCancel
@@ -63,6 +64,11 @@ async def records(kind: RosterKind, response: Response, search: str = Query("", 
 @router.get("/teachers/deletions")
 async def deletions(search: str = Query("", max_length=100), reason: str = Query("", max_length=30), available: bool = False, page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=100), actor=Depends(reader), db: AsyncSession = Depends(get_db)):
     return await label_school_rows(db, actor, await roster.deletion_history(db, actor, search, available, page, page_size, reason))
+
+
+@router.post("/{kind}/records/{identifier}/reset-password")
+async def reset_roster_password(kind: RosterKind, identifier: UUID, actor=Depends(writer), db: AsyncSession = Depends(get_db)):
+    return await write(db, roster_passwords.reset(db, actor, kind, identifier))
 
 
 @router.post("/teachers/delete")

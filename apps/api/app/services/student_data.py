@@ -20,7 +20,8 @@ LABELS = {"student_exam_scores": "考试总分", "student_subject_scores": "科�
           "human_handoffs": "人工接管", "education_handoff_messages": "接管消息", "user_roles": "账号权限",
           "answer_sessions": "智能问答会话", "answer_tickets": "智能问答留言",
           "answer_operations": "智能问答操作记录", "answer_trials": "该账号的问答试问记录",
-          "answer_daily_usage": "每日提问额度记录", "answer_presence": "问答在线状态"}
+          "answer_daily_usage": "每日提问额度记录", "answer_presence": "问答在线状态",
+          "wechat_bindings": "微信账号绑定"}
 
 
 async def deletion_plan(db, actor, students):
@@ -37,7 +38,7 @@ async def deletion_plan(db, actor, students):
     # foreign keys are not student_id links, but they are still personal data.
     # Keep this allowlist explicit: other user references may own shared work.
     for name in ("answer_sessions", "answer_tickets", "answer_operations", "answer_trials",
-                 "answer_daily_usage", "answer_presence"):
+                 "answer_daily_usage", "answer_presence", "wechat_bindings"):
         table = Base.metadata.tables[name]
         targets[name] = table.c.user_id.in_(users) & (table.c.school_id == actor.school_id)
     if "platform_feedback" in Base.metadata.tables:

@@ -1,5 +1,5 @@
 /** Run the shipped Page/API modules against a real server when GUI access is unavailable.
- * Only WeChat device APIs are adapted. No auth, business responses or database are mocked.
+ * Business acceptance uses the default real transport. A focused Page test can replace it.
  * This is not a replacement for the developer-tool rendering gate.
  */
 import vm from 'node:vm'
@@ -18,12 +18,13 @@ export async function nativeRuntime(output, options={}){
     getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,structuredClone(value)),removeStorageSync:key=>storage.delete(key),
     getAccountInfoSync:()=>({miniProgram:{envVersion:'develop'}}),setNavigationBarTitle:()=>{},showToast:options=>toasts.push(options.title),stopPullDownRefresh:()=>{},
     showModal:options=>options.success({confirm:true}),
+    ...options.platform,
     getFileSystemManager:()=>({unlinkSync,unlink:({filePath,fail})=>{try{unlinkSync(filePath)}catch{fail?.()}}}),
     openDocument:options=>{const bytes=readFileSync(options.filePath);if(!bytes.subarray(0,5).equals(Buffer.from('%PDF-')))throw new Error('Expected actual PDF');opened.push(bytes);options.success({})},
     request:async options=>{
       const entry={path:new URL(options.url).pathname,method:options.method,key:options.header['Idempotency-Key']};requests.push(entry)
       try{
-        const response=await fetch(options.url,{method:options.method,headers:options.header,body:['GET','HEAD'].includes(options.method)?undefined:JSON.stringify(options.data),signal:AbortSignal.timeout(options.timeout)})
+        const response=await transport(options.url,{method:options.method,headers:options.header,body:['GET','HEAD'].includes(options.method)?undefined:JSON.stringify(options.data),signal:AbortSignal.timeout(options.timeout)})
         const text=await response.text(),data=text?JSON.parse(text):undefined
         if(hold && entry.path.endsWith(hold.suffix)){
           const gate=hold;hold=null;gate.enter();await gate.wait;
@@ -40,11 +41,12 @@ export async function nativeRuntime(output, options={}){
       }catch(error){options.fail({errMsg:error.message})}
     }
   }
+  const transport=options.fetch || fetch;
   const sandbox=vm.createContext({wx,console,Promise,ArrayBuffer,Uint8Array,setInterval,clearInterval,setTimeout,clearTimeout,Page:value=>{definition=value}})
   function load(filename){
     let absolute=path.resolve(filename);if(!absolute.endsWith('.js'))absolute+='.js'
     // Test configuration must never send synthetic logins to the deployed API.
-    if(absolute===path.join(root,'config.js'))return {apiBaseUrl:'http://127.0.0.1:8048/api/v1'}
+    if(absolute===path.join(root,'config.js'))return {apiBaseUrl:options.apiBaseUrl || 'http://127.0.0.1:8048/api/v1'}
     if(modules.has(absolute))return modules.get(absolute).exports
     const module={exports:{}};modules.set(absolute,module)
     const code=readFileSync(absolute,'utf8')

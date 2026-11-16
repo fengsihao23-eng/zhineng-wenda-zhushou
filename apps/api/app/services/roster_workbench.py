@@ -380,6 +380,7 @@ async def _insert_students(db, actor, item, decisions, hashes):
         contact = values["手机号"]
         user = User(id=uuid4(), school_id=actor.school_id, username=values["账号"].strip(),
                     account_type="student", password_hash=hashes[row["row_number"]],
+                    initial_password_hash=hashes[row["row_number"]],
                     display_name=values["姓名"].strip(), must_change_password=True,
                     phone=contact if 0 < len(contact) <= 100 else None)
         key = values["年级（1-12）"], values["班级号"]
@@ -425,7 +426,9 @@ async def _insert_rows(db, actor, item, decisions, password_hashes):
         password_hash = password_hashes.get(number)
         if password_hash is None:
             password_hash = await run_in_threadpool(get_password_hash, username)
-        user = User(id=uuid4(), school_id=actor.school_id, username=username, account_type="teacher", password_hash=password_hash, display_name=values["教师姓名"].strip(), must_change_password=True, phone=values["手机号码"] or None)
+        user = User(id=uuid4(), school_id=actor.school_id, username=username, account_type="teacher", password_hash=password_hash,
+                    initial_password_hash=password_hash, display_name=values["教师姓名"].strip(),
+                    must_change_password=True, phone=values["手机号码"] or None)
         db.add(user)
         await db.flush()
         duties = duty_codes(values)
@@ -557,7 +560,9 @@ async def listing(db, actor, kind, search="", phone="", class_name="", page=1, p
             # Imported profiles show the workbook cell. Leadership grants can cover
             # an entire grade and must not be presented as classes taught in Excel.
             display_class = fields.get("任课年级班级", "") if profile else "、".join(sorted(grants_by_teacher.get(user.id, ())))
-            items.append({**data(user, "id", "username", "status", "display_name"), "platform_id": str(user.platform_id), "name": user.display_name, "phone": fields.get("手机号码", user.phone or ""), "class_name": display_class, "fields": fields, "duties": profile.duties if profile else ["TEACHER"]})
+            items.append({**data(user, "id", "username", "status", "display_name"), "platform_id": str(user.platform_id), "name": user.display_name, "phone": fields.get("手机号码", user.phone or ""), "class_name": display_class, "fields": fields, "duties": profile.duties if profile else ["TEACHER"],
+                          "can_reset_password": bool(profile and user.status == "active" and user.account_type == "teacher" and not user.administrator_code
+                                                     and (user.initial_password_hash or fields.get("教师账号") == user.username))})
     else:
         rows = (await db.execute(select(Student, User).outerjoin(User, User.id == Student.user_id).where(Student.school_id == actor.school_id).order_by(Student.created_at.desc(), Student.id))).all()
         for student, user in rows:

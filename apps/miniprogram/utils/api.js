@@ -96,19 +96,22 @@ function raw(path, body, method, token, key) {
   }));
 }
 async function refresh() {
-  if (!refreshing) {
+  if (!refreshing || refreshing.scope !== generation) {
     const original = auth(), scope = generation;
     if (!original) throw new Error('请先登录');
-    refreshing = raw('/auth/refresh', {refresh_token:original.refresh_token}, 'POST').then(value => {
-      if (scope !== generation) throw new Error('登录身份已变化，请重新操作');
+    const job = raw('/auth/refresh', {refresh_token:original.refresh_token}, 'POST').then(value => {
+      if (scope !== generation) {
+        const error=new Error('登录身份已变化，请重新操作'); error.code='STALE_SESSION'; throw error;
+      }
       setAuth(Object.assign({}, original, value));
       return auth();
     }).catch(error => {
       if ((error.status === 401 || error.status === 403) && scope === generation) clearAuth();
       throw error;
-    }).finally(() => { refreshing = null; });
+    }).finally(() => { if (refreshing && refreshing.job===job) refreshing = null; });
+    refreshing={scope,job};
   }
-  return refreshing;
+  return refreshing.job;
 }
 async function request(path, body, options) {
   const opts = options || {}, current = auth(), scope = generation, owner = ownerGeneration;
@@ -130,6 +133,17 @@ async function request(path, body, options) {
 }
 async function login(body) {
   const value = await raw('/auth/login', body, 'POST');
+  setAuth(value);
+  return value.user;
+}
+function allowTestPassword() {
+  let version;
+  try { version = wx.getAccountInfoSync().miniProgram.envVersion; } catch (_) { return false; }
+  return version === 'develop' && /^http:\/\/(?:47\.107\.52\.85:8088|(?:127\.0\.0\.1|localhost):\d+)\/api\/v1$/.test(BASE);
+}
+function wechat(path, body) { return raw('/auth/wechat'+path, body, 'POST'); }
+async function wechatEnter(body) {
+  const value = await wechat('/enter', body);
   setAuth(value);
   return value.user;
 }
@@ -167,4 +181,4 @@ async function file(path, retry) {
   }
   return response.tempFilePath;
 }
-module.exports = {request, login, logout, changePassword, file, auth, uuid, clearAuth};
+module.exports = {request, login, logout, changePassword, file, auth, uuid, clearAuth, allowTestPassword, wechat, wechatEnter};

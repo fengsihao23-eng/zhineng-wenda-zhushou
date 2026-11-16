@@ -1,0 +1,15 @@
+.auth-flow { padding-top: 38rpx; }
+.auth-flow .brandmark { margin: 42rpx 0 26rpx; }
+.auth-flow .login-subtitle { margin: 18rpx 0 34rpx; }
+.auth-flow .small, .auth-copy { color: #627b6b; }
+.auth-copy { margin: 15rpx 0; font-size: 24rpx; }
+.auth-foot { margin-top: 24rpx; }
+.app .auth-flow .btn, .app .auth-flow .auth-secondary { margin-top: 20rpx; }
+.app .auth-flow .auth-link { color: #49755b; text-decoration: underline; padding: 8rpx 0; }
+.auth-linked, .auth-summary > view { display: flex; justify-content: space-between; align-items: center; gap: 20rpx; }
+.auth-summary > view + view { border-top: 2rpx solid #eef2ee; padding-top: 12rpx; margin-top: 12rpx; }
+.app .auth-option { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 20rpx;
+  text-align: left; background: #fff; border: 2rpx solid #dce8e0; border-radius: 20rpx; padding: 24rpx;
+  margin: 18rpx 0 0; }
+.auth-option > text { flex: none; color: #587661; font-size: 22rpx; }
+.auth-option > view { min-width: 0; overflow-wrap: anywhere; }

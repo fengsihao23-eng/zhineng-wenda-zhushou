@@ -1,18 +1,23 @@
 'use strict';
 const api = require('../../utils/api');
 const present = require('../../utils/presentation');
+const wechat = require('../../utils/wechat-login');
 const ROOT = '/answer-workbench';
 const SESSION_KEY = 'subject-assistant.last-session.v1:';
-const TITLES = {login:'学科智能问答',activate:'首次登录',chat:'学科智能问答',tools:'学习工具',
+const TITLES = {login:'学科智能问答',passwordLogin:'测试账号登录',activate:'首次登录',chat:'学科智能问答',tools:'学习工具',
+  privacy:'隐私保护提示',wechat:'微信授权',bindRole:'选择绑定角色',bindPhone:'绑定手机号',bindSchool:'验证学校账号',
+  bindActivate:'首次登录',bindSuccess:'绑定成功',accounts:'账号管理',
   reports:'我的报告',history:'历史会话',tickets:'人工留言',ticket:'留言详情',
   ticketCompose:'提交人工留言',pdf:'报告预览',me:'我的',scope:'当前查询范围',audit:'查看与下载记录'};
 const EMPTY = {identity:null,exams:[],reports:[],sessions:[],tickets:[],audit:[],questionStatus:null};
 const detailValue = event => event.detail.value;
 
 Page({
+  ...wechat.methods,
   data: {
     view:'login', ready:false, loading:false, busy:false, notice:'', offline:false,
     account:'', password:'', oldPassword:'', newPassword:'', repeatPassword:'', identities:[],
+    testPasswordLogin:false,bindRole:'',phoneMask:'',verifiedPhones:[],boundAccounts:[],boundAccount:null,lastUsedId:'',loginPhone:'',
     identity:null, exams:[], reports:[], sessions:[], tickets:[], audit:[], questionStatus:null,
     prompts:[], activeSession:null, activeTicket:null, messages:[], sessionTitle:'',
     chatDraft:'', canRetry:false, ticketQuestion:'', ticketContext:[], selectedContext:[], feedback:null,
@@ -27,6 +32,7 @@ Page({
     this._client = api.uuid(); this._files = []; this._askDraft = null;
     this._ticketDraft = null; this._syncing = null; this._active = false;
     this._sessionOwner = null; this._sessionRestored = false;
+    this.setData({testPasswordLogin:api.allowTestPassword()});
   },
   onShow() {
     this._active = true;
@@ -49,12 +55,8 @@ Page({
     if(error.code==='STALE_SESSION')return;
     const message = (prefix || '')+error.message;
     if (error.status===401 || error.status===403 && error.code!=='PASSWORD_CHANGE_REQUIRED') {
-      api.clearAuth(); this.clearFiles();
-      this._sessionOwner=null; this._sessionRestored=false;
-      this._askDraft=null; this._ticketDraft=null; this._sessions=[];
-      this.setData(Object.assign({}, EMPTY, {activeSession:null,activeTicket:null,messages:[],ticket:null,
-        source:null,pdf:null,pdfImage:'',chatDraft:'',ticketQuestion:'',ticketContext:[],selectedContext:[],
-        feedback:null,filteredReports:[],password:'',canRetry:false,notice:message}));
+      api.clearAuth(); this.resetSchoolView(); this.clearWechatState();
+      this.setData({notice:message});
       this.setView('login');
     } else if (error.code==='PASSWORD_CHANGE_REQUIRED') this.setView('activate');
     else this.setData({notice:message,offline:!error.status});
@@ -62,13 +64,20 @@ Page({
   },
   async resume() {
     if (this.data.busy || this._starting) return;
-    if (!api.auth()) { this.setData({ready:true}); this.setView('login'); return; }
+    const saved=api.auth();
+    if (saved && saved.user.login_method!=='wechat' && !api.allowTestPassword()) api.clearAuth();
+    if (!api.auth()) {
+      this.setData({ready:true});
+      if (!['login','passwordLogin',...wechat.BINDING_VIEWS].includes(this.data.view)) this.setView('login');
+      return;
+    }
     this._starting = true; this.setData({loading:true});
     try {
       const me = await api.request('/auth/me');
       if (me.must_change_password) { this.setView('activate'); return; }
+      this.setData({loginPhone:api.auth().user.phone_mask || ''});
       await this.syncState();
-      if (['login','activate'].includes(this.data.view)) this.setView('chat');
+      if (['login','passwordLogin','activate',...wechat.BINDING_VIEWS].includes(this.data.view)) this.setView('chat');
       if (this.data.view==='chat' && this.data.messages.length) this.scrollBottom();
       await this.heartbeat();
       if (this.data.view==='pdf' && this.data.pdf) await this.loadPdfPage(this.data.pdf.page);
@@ -89,7 +98,7 @@ Page({
   },
   async syncState() {
     if (this._syncing) return this._syncing;
-    this._syncing = this.rpc('/mini/state').then(state => {
+    const pending = this.rpc('/mini/state').then(state => {
       const reports = present.reports(state.reports,state.exams);
       this._sessions=state.sessions.slice().sort((a,b)=>(b.updatedAt||b.createdAt||'').localeCompare(a.updatedAt||a.createdAt||'') || b.id.localeCompare(a.id));
       const sessions = this._sessions.map(row=>({id:row.id,title:row.title,updatedAt:row.updatedAt,
@@ -126,8 +135,9 @@ Page({
         this.setData({pdfImage:'',pdfLoading:false,pdfError:'报告不存在、版本已变化或当前无权查看。'});
       }
       return state;
-    }).finally(()=>{this._syncing=null;});
-    return this._syncing;
+    }).finally(()=>{if (this._syncing===pending) this._syncing=null;});
+    this._syncing=pending;
+    return pending;
   },
   rememberSession(id) {
     const current=api.auth();
@@ -156,18 +166,20 @@ Page({
   setView(view) {
     if (!TITLES[view]) return;
     const tabViews=['chat','tools','reports','history','tickets','me','scope'];
-    this.setData({view,source:null,canBack:['reports','history','ticket','ticketCompose','pdf','scope','audit'].includes(view),
+    this.setData({view,source:null,canBack:['reports','history','ticket','ticketCompose','pdf','scope','audit',
+      'passwordLogin','privacy','wechat','bindRole','bindPhone','bindSchool','bindActivate'].includes(view),
       showTabs:!!this.data.identity && tabViews.includes(view),scrollTo:''});
     wx.setNavigationBarTitle({title:TITLES[view]});
   },
   input(event) {
     const field=event.currentTarget.dataset.field;
     if (['account','password','oldPassword','newPassword','repeatPassword','chatDraft','ticketQuestion'].includes(field)) {
-      this.setData({[field]:detailValue(event)});
+      this.setData({[field]:detailValue(event),...(['account','password'].includes(field) ? {identities:[]} : {})});
     }
   },
+  openTestPassword() { if (api.allowTestPassword() && !this.data.busy) this.authView('passwordLogin'); },
   async login(event) {
-    if (this.data.busy) return;
+    if (this.data.busy || !api.allowTestPassword()) return;
     const selected=event && event.currentTarget.dataset.identity;
     if (!this.data.account.trim() || !this.data.password) { this.toast('请填写账号和密码'); return; }
     this.setData({busy:true,notice:''});
@@ -175,15 +187,14 @@ Page({
       const body={username:this.data.account.trim(),password:this.data.password};
       if (selected) body.identity_id=selected;
       const user=await api.login(body);
-      this._sessionOwner=null;this._sessionRestored=false;
-      this.setData(Object.assign({},EMPTY,{identities:[],activeSession:null,activeTicket:null,messages:[],ticket:null,
-        password:'',chatDraft:'',canRetry:false,ticketQuestion:'',filteredReports:[],notice:''}));
-      this._askDraft=null;this._ticketDraft=null;
+      this.resetSchoolView();
+      this.setData({identities:[],password:'',notice:''});
       if (user.must_change_password) { this.setView('activate'); return; }
-      await this.syncState();this.setView('chat');this.scrollBottom();await this.heartbeat();
+      await this.startSchoolView();
     } catch (error) {
       if (error.code==='LOGIN_IDENTITY_REQUIRED') this.setData({identities:error.details.identities || []});
-      else this.handleError(error);
+      else if (api.auth()) this.handleError(error);
+      else this.setData({notice:error.message,offline:!error.status,password:error.status===401?'':this.data.password});
     } finally { this.setData({busy:false,ready:true}); }
   },
   async activate() {
@@ -194,29 +205,39 @@ Page({
     try {
       await api.changePassword(this.data.oldPassword,this.data.newPassword);
       this.setData({oldPassword:'',newPassword:'',repeatPassword:''});
-      await this.syncState();this.setView('chat');await this.heartbeat();
+      await this.startSchoolView();
     } catch (error) {this.handleError(error);}
     finally {this.setData({busy:false});}
+  },
+  async startSchoolView() {
+    await this.syncState(); this.setView('chat'); this.scrollBottom(); await this.heartbeat();
+  },
+  resetSchoolView() {
+    this.clearFiles(); this._pdfSequence=(this._pdfSequence||0)+1;
+    this._askDraft=null; this._ticketDraft=null; this._sessions=[]; this._syncing=null;
+    this._sessionOwner=null; this._sessionRestored=false;
+    this.setData({...EMPTY,activeSession:null,activeTicket:null,messages:[],sessionTitle:'',ticket:null,pdf:null,pdfImage:'',
+      pdfError:'',pdfLoading:false,oldPassword:'',chatDraft:'',canRetry:false,ticketQuestion:'',ticketContext:[],selectedContext:[],
+      feedback:null,source:null,filteredReports:[],unreadCount:0,prompts:[],loginPhone:'',showTabs:false,scrollTo:'',
+      reportFilters:{category:'',exam:'',subject:'',query:''},examOptions:[{id:'',name:'全部已授权考试'}],
+      subjectOptions:[{id:'',name:'全部科目'}],examIndex:0,subjectIndex:0});
+  },
+  async releaseSchoolAccount() {
+    try {
+      if (this.data.identity) await this.rpc('/mini/presence',{client_id:this._client,present:false});
+    } catch (_) { /* The server lease also expires automatically. */ }
+    try { await api.logout(); } catch (error) { return error; }
+    return null;
   },
   async logout() {
     if (this.data.busy) return;
     this.setData({busy:true});
     const current=api.auth();
-    let failure;
-    try {
-      if (this.data.identity) await this.rpc('/mini/presence',{client_id:this._client,present:false});
-    } catch (_) { /* The server lease also expires automatically. */ }
-    try {await api.logout();} catch (error) {failure=error;}
-    finally {
-      if (current) { try { wx.removeStorageSync(SESSION_KEY+current.user.id); } catch (_) { /* Only a conversation ID is stored. */ } }
-      this.clearFiles();this._askDraft=null;this._ticketDraft=null;this._sessions=[];
-      this._sessionOwner=null;this._sessionRestored=false;
-      this.setData(Object.assign({},EMPTY,{account:'',password:'',oldPassword:'',newPassword:'',repeatPassword:'',
-        identities:[],busy:false,activeSession:null,activeTicket:null,messages:[],ticket:null,pdf:null,pdfImage:'',
-        chatDraft:'',canRetry:false,ticketQuestion:'',ticketContext:[],selectedContext:[],feedback:null,source:null,filteredReports:[],
-        unreadCount:0,notice:failure?'已退出本机；网络异常，服务端登录撤销未确认。':''}));
-      this.setView('login');
-    }
+    const failure=await this.releaseSchoolAccount();
+    if (current) { try { wx.removeStorageSync(SESSION_KEY+current.user.id); } catch (_) { /* Only a conversation ID is stored. */ } }
+    this.resetSchoolView(); this.clearWechatState();
+    this.setData({busy:false,offline:!!failure,lastUsedId:'',notice:failure?'已退出本机；网络异常，服务端登录撤销未确认。':''});
+    this.setView('login');
   },
   async go(event) {
     const target=event.currentTarget.dataset.view;
@@ -227,6 +248,7 @@ Page({
   },
   back() {
     if (this.data.busy) return;
+    if (this.backBinding()) return;
     const view=this.data.view;
     if (view==='pdf') {this.setData({pdfImage:'',pdf:null,pdfError:''});this.setView(this._pdfReturn||'reports');}
     else if (view==='ticketCompose') this.setView(this.data.ticketReturn);
