@@ -121,8 +121,46 @@ textarea {
   color: var(--color-accent-contrast);
 }
 
+.site-layout {
+  --site-footer-height: 34px;
+  --app-viewport-height: calc(100vh - var(--site-footer-height));
+}
+
+@supports (height: 100dvh) {
+  .site-layout { --app-viewport-height: calc(100dvh - var(--site-footer-height)); }
+}
+
+.site-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: var(--site-footer-height);
+  padding: 4px 10px;
+  border-top: 1px solid #e7e5df;
+  background: #f7f6f2;
+  color: #62625a;
+  font: 12px/20px system-ui, sans-serif;
+}
+
+.site-footer__icp,
+.site-footer__police {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.site-footer a { color: inherit; text-decoration: none; }
+.site-footer a:hover, .site-footer a:focus-visible { text-decoration: underline; }
+
+@media (max-width: 370px) {
+  .site-layout { --site-footer-height: 50px; }
+  .site-footer { flex-direction: column; gap: 0; }
+}
+
 .app-root {
-  min-height: 100vh;
+  min-height: var(--app-viewport-height, 100vh);
   background: var(--color-canvas);
 }
 

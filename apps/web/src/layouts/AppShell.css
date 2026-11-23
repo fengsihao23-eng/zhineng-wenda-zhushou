@@ -4,7 +4,7 @@
   align-items: flex-start;
   gap: var(--spacing-16);
   height: 100vh;
-  height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
   overflow: hidden;
   padding: var(--spacing-16);
   background: var(--color-canvas);
@@ -18,7 +18,7 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 32px);
+  height: calc(var(--app-viewport-height, 100vh) - 32px);
   padding: var(--spacing-24) var(--spacing-16) var(--spacing-20);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-cards);
@@ -308,7 +308,7 @@
 .app-shell.is-bleed .app-sidebar {
   top: 0;
   height: 100vh;
-  height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
   border-width: 0 1px 0 0;
   border-radius: 0;
 }
@@ -728,7 +728,7 @@
   .app-sidebar {
     width: 60px;
     top: 10px;
-    height: calc(100vh - 20px);
+    height: calc(var(--app-viewport-height, 100vh) - 20px);
   }
 
   .app-topbar {
@@ -770,7 +770,7 @@
 @media (max-width: 850px) {
   .app-shell, .app-shell.is-collapsed { gap: 0; padding: 10px; }
   .app-shell .app-sidebar, .app-shell.is-collapsed .app-sidebar {
-    position: fixed; top: 0; left: 0; width: 248px; height: 100dvh;
+    position: fixed; top: 0; left: 0; width: 248px; height: var(--app-viewport-height, 100dvh);
     border-radius: 0 12px 12px 0; padding: 20px 14px; z-index: 80;
     transform: translateX(-105%); visibility: hidden; opacity: 1;
     transition: transform .2s ease, visibility .2s; overflow: hidden;

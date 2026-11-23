@@ -1,6 +1,13 @@
 // Display templates adapted from the supplied mini program prototype.
 const TOOL_ENTRIES = [{ id: "reports", title: "报告中心", subtitle: "查看与下载诊断、作文报告", icon: "report", tone: "mint" }, { id: "history", title: "历史会话", subtitle: "找回并继续之前的提问", icon: "clock", tone: "sand" }];
-function newChat() { activeSession = null; chatDraft = ''; view = 'chat'; render(); }
+function newChat() {
+    if (busy) return;
+    rememberSession(null);
+    askDraft = null;
+    chatDraft = '';
+    view = 'chat';
+    render();
+}
 function goBack() { if (view === 'pdf') {
     closeReader();
     view = returnView;
@@ -105,7 +112,16 @@ function toolEntries() { return TOOL_ENTRIES.filter(entry => entry.enabled !== f
 function assistantLabel() { return '<div class="assistant-label"><i>✦</i>学科助手</div>'; }
 function renderTools() { $('screen').innerHTML = '<div class="content tools-page"><div class="tools-intro"><span class="school-label">' + esc(BACKEND.school) + '</span><h1>学习工具</h1><p>查阅资料，继续探索。</p></div><div class="tool-grid">' + toolEntries().map(entry => '<button class="tool-card ' + entry.tone + '" onclick="navigate(\'' + entry.id + '\')"><span class="tool-icon">' + icon(entry.icon) + '</span><span class="tool-arrow">↗</span><b>' + esc(entry.title) + '</b><small>' + esc(entry.subtitle) + '</small></button>').join('') + '</div></div>'; }
 function renderComposer() { $('composer').innerHTML = '<div id="questionStatus" class="question-status" aria-live="polite">'+questionStatusHTML()+'</div><div class="composer"><textarea id="question" rows="1" maxlength="1500" aria-label="输入问题" placeholder="输入问题，直接提问或继续追问…" oninput="chatDraft=this.value" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();ask()}">' + esc(chatDraft) + '</textarea><button id="sendQuestion" aria-label="发送问题" onclick="ask()" ' + (busy || questionStatus?.quota.remaining===0 && !askDraft ? 'disabled' : '') + '>↑</button></div>'; }
-function renderChat() { const s = currentSession(); if (!s || !s.messages.length)
-    $('screen').innerHTML = renderHome();
-else
-    $('screen').innerHTML = '<div class="conversation-heading"><span>' + esc(s.title) + '</span><button class="quiet" onclick="newChat()">新对话</button></div><div class="messages">' + s.messages.map(messageHTML).join('') + '</div>'; renderComposer(); document.querySelectorAll('[data-prompt],[data-choice]').forEach(b => { b.onclick = () => ask(b.getAttribute('data-prompt') || b.getAttribute('data-choice')); }); }
+function renderChat() {
+    const session = currentSession();
+    const heading = `<div class="conversation-heading"><span>${esc(session?.title || '学科智能问答')}</span>
+        <button class="quiet" onclick="navigate('history')">历史对话</button>
+        <button class="quiet" onclick="newChat()">新对话</button></div>`;
+    $('screen').innerHTML = heading + (session?.messages.length
+        ? '<div class="messages">' + session.messages.map(messageHTML).join('') + '</div>'
+        : renderHome());
+    renderComposer();
+    document.querySelectorAll('[data-prompt],[data-choice]').forEach(button => {
+        button.onclick = () => ask(button.getAttribute('data-prompt') || button.getAttribute('data-choice'));
+    });
+}

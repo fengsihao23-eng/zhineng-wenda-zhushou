@@ -19,6 +19,13 @@ const TYPES = { student: ['个人学情诊断', 'student'], classAll: ['班级�
 const exById = id => BACKEND.exams.find(e => e.id === id) || { id, name: '相关考试', subjects: [] }, subjectName = (ex, k) => ex?.subjects?.find(s => s.k === k)?.n || BACKEND.exams.flatMap(e => e.subjects).find(s => s.k === k)?.n || k, typeInfo = r => TYPES[r.category === 'essay' ? 'essay' : r.type] || ['报告', 'student'], ownerKey = p => p.role + ':' + p.id;
 const subjectLabel = r => r.subjects.map(s => subjectName(exById(r.examId), s)).join('、'), objectLabel = r => r.target || '', sourceAllowed = ref => true, sourcesAllowed = refs => true, reportAllowed = r => !!r && reports.some(v => v.id === r.id), accountUsable = p => !!p && p.status === '正常';
 const currentSession = () => model.sessions.find(s => s.id === activeSession && s.owner === ownerKey(identity)), currentTicket = () => model.tickets.find(t => t.id === activeTicket && t.owner === ownerKey(identity));
+const SESSION_KEY = 'subject-assistant.last-session.v1:';
+let sessionOwner = null, refreshSequence = 0;
+function rememberSession(id) {
+    activeSession = id;
+    if (!id || !sessionOwner) return;
+    try { localStorage.setItem(SESSION_KEY + sessionOwner, id); } catch (_) { /* Server history is still available. */ }
+}
 function ticketAccessible(t) { return t.currentAllowed !== false; }
 function ensureLogin() { if (!identity) {
     view = 'login';
@@ -26,12 +33,34 @@ function ensureLogin() { if (!identity) {
     return false;
 } return true; }
 function closeModal() { $('modal').innerHTML = ''; }
-async function refreshBackend() { const next = await rpc('/mini/state'); identity = next.identity; BACKEND = { school: identity.school, exams: next.exams }; reports = next.reports;
+async function refreshBackend() {
+    const sequence = ++refreshSequence;
+    const next = await rpc('/mini/state');
+    if (sequence !== refreshSequence) return next;
+    identity = next.identity;
+    const sessions = next.sessions.filter(s => s.owner === ownerKey(identity));
+    if (sessionOwner !== identity.userId) {
+        sessionOwner = identity.userId;
+        let saved;
+        try { saved = localStorage.getItem(SESSION_KEY + sessionOwner); } catch (_) { /* Use the latest server conversation. */ }
+        rememberSession(sessions.find(s => s.id === saved)?.id ?? sessions[0]?.id ?? null);
+    } else if (activeSession && !sessions.some(s => s.id === activeSession)) {
+        rememberSession(sessions[0]?.id ?? null);
+    }
+    BACKEND = {school: identity.school, exams: next.exams};
+    reports = next.reports;
     if (reader && !reports.some(r=>r.id===reader.reportId && r.version===reader.version)) {
         closeReader();
         if ($('pdfCanvasWrap')) $('pdfCanvasWrap').innerHTML='<div class="note error">报告不存在、版本已变化或当前无权查看。</div>';
     }
-    model = { sessions: next.sessions.slice().reverse(), tickets: next.tickets.slice().reverse(), audit: next.audit }; updateQuestionStatus(next.questionStatus); return next; }
+    model = {sessions: sessions.reverse(), tickets: next.tickets.slice().reverse(), audit: next.audit};
+    updateQuestionStatus(next.questionStatus);
+    return next;
+}
+function scrollConversation() {
+    const screen = $('screen');
+    screen.scrollTop = screen.scrollHeight;
+}
 const syncSharedModel = refreshBackend;
 async function boot() { try {
     const session = await rpc('@session');
@@ -46,7 +75,10 @@ async function boot() { try {
     else
         view = 'login';
     render();
-    if (identity) syncVisibleClient();
+    if (identity) {
+        scrollConversation();
+        syncVisibleClient();
+    }
 }
 catch (e) {
     $('screen').innerHTML = '<div class="content"><div class="note error">' + esc(e.message) + '</div><button class="btn" onclick="boot()">重试</button><button class="btn" onclick="parent.location.href=\'/\'">返回工作台</button></div>';
@@ -59,11 +91,12 @@ async function login() { if (busy)
         parent.location.href = '/change-password';
         return;
     }
-    activeSession = null;
+    sessionOwner = null;
     activeTicket = null;
     await refreshBackend();
     view = 'chat';
     render();
+    scrollConversation();
     rpc('/mini/presence', {client_id:presenceClient}).then(updateQuestionStatus).catch(()=>{});
 }
 catch (e) {
@@ -79,7 +112,7 @@ async function logout() { try {
 catch (e) {
     toast(e.message);
     return;
-} closeReader(); identity = null; questionStatus = null; askDraft = null; model = { sessions: [], tickets: [], audit: [] }; reports = []; activeSession = null; activeTicket = null; ticketDraft = null; chatDraft = ''; view = 'login'; render(); }
+} closeReader(); ++refreshSequence; identity = null; sessionOwner = null; questionStatus = null; askDraft = null; model = { sessions: [], tickets: [], audit: [] }; reports = []; activeSession = null; activeTicket = null; ticketDraft = null; chatDraft = ''; view = 'login'; render(); }
 let askDraft = null;
 async function ask(text) { if (!ensureLogin() || busy)
     return; const q = (text ?? $('question')?.value ?? chatDraft).trim(); if (!q)
@@ -89,13 +122,13 @@ async function ask(text) { if (!ensureLogin() || busy)
     const s = await rpc('/mini/ask', { question: q, session_id: askDraft.session_id }, 'POST', { requestKey: askDraft.key });
     updateQuestionStatus(s.questionStatus);
     askDraft = null;
-    activeSession = s.id;
+    rememberSession(s.id);
     chatDraft = '';
     model.sessions = model.sessions.some(row=>row.id===s.id) ? model.sessions.map(row=>row.id===s.id?s:row) : [...model.sessions,s];
     try { await refreshBackend(); } catch (_) { toast('回答已保存，其他数据暂未刷新。请稍后重试刷新。'); }
     view = 'chat';
     render();
-    $('screen').scrollTop = $('screen').scrollHeight;
+    scrollConversation();
 }
 catch (e) {
     if (e.code==='DAILY_QUESTION_LIMIT') askDraft=null;
@@ -117,9 +150,21 @@ async function navigate(next) { if (next !== 'login' && !ensureLogin())
 catch (e) {
     toast('读取最新数据失败：' + e.message);
 } }
-async function openSession(id) { if (!ensureLogin())
-    return; await refreshBackend(); if (!model.sessions.some(s => s.id === id))
-    return; activeSession = id; view = 'chat'; render(); }
+async function openSession(id) {
+    if (busy || !ensureLogin()) return;
+    try {
+        await refreshBackend();
+        if (!model.sessions.some(s => s.id === id)) return;
+        askDraft = null;
+        chatDraft = '';
+        rememberSession(id);
+        view = 'chat';
+        render();
+        scrollConversation();
+    } catch (e) {
+        toast('读取历史对话失败：' + e.message);
+    }
+}
 function renderHome() { const prompts = identity.role === 'student' ? ['我这次考试各科成绩怎么样？', '帮我对比期中和月考成绩'] : ['我可以查询哪些考试数据？', '查看已授权的学情诊断报告']; return '<div class="home-welcome"><div class="topline"><span class="school-label">' + esc(BACKEND.school) + '</span><span class="home-avatar">' + esc(identity.name.slice(-1)) + '</span></div><h1>' + esc(identity.name) + '，你好。</h1><p>今天想了解什么？</p></div><section class="home-section home-prompts"><div class="section-heading"><h3>试着问我</h3><span>也可以直接输入问题</span></div>' + prompts.map(p => '<button class="suggestion" data-prompt="' + esc(p) + '"><span class="question-mark">✦</span><b>' + esc(p) + '</b><span class="prompt-arrow">↗</span></button>').join('') + '<p class="home-scope">' + (identity.role === 'student' ? '只使用你本人已开放的考试与报告数据。' : '按学校为你配置的科目、类型和对象范围查询。') + '</p></section>'; }
 async function showScope() { await refreshBackend(); $('modal').innerHTML = '<div class="sheet-cover"><div class="sheet"><button class="sheet-close" aria-label="关闭" onclick="closeModal()">×</button><h3>当前查询范围</h3>' + BACKEND.exams.map(e => '<div class="row">' + esc(e.name) + '<div class="small">' + esc(e.subjects.map(s => s.n).join('、')) + '</div><span class="small">' + esc(e.types.join('、')) + '</span></div>').join('') + (!BACKEND.exams.length ? '<div class="empty">当前暂无已开放的数据范围。</div>' : '') + '<div class="note">职务、任教科目和提问中的身份描述不会自动增加权限。</div></div></div>'; }
 function renderAudit() { $('screen').innerHTML = '<div class="content">' + model.audit.map(a => '<div class="card"><div class="topline"><b>' + esc(a.action) + '</b><span class="pill">' + esc(a.result) + '</span></div><p class="small">' + esc(a.reportId) + ' · v' + a.version + '<br>' + esc(a.examId) + '<br>' + esc(a.at) + '</p></div>').join('') + (!model.audit.length ? '<div class="empty">暂无报告操作记录</div>' : '') + '</div>'; }
@@ -254,7 +299,8 @@ async function syncVisibleClient() {
         if (before !== JSON.stringify([model, reports, BACKEND]) && !['ticketCompose','pdf'].includes(view)) render();
     } catch (e) {
         if (e.status===401 || e.status===403) {
-            identity = null; model = {sessions:[],tickets:[],audit:[]}; reports=[]; questionStatus=null;
+            ++refreshSequence; identity = null; sessionOwner = null; activeSession = null;
+            model = {sessions:[],tickets:[],audit:[]}; reports=[]; questionStatus=null;
             view='login'; render(); toast(e.message);
         }
     } finally { synchronizing = false; }

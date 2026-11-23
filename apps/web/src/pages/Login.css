@@ -1,6 +1,6 @@
 /* Login — a single paper card on the linen gallery wall. */
 .login-container {
-  min-height: 100vh;
+  min-height: var(--app-viewport-height, 100vh);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -30,8 +30,16 @@ CONTENT = '基于本校已授权的考试、成绩和报告回答问题。\n先�
 FORMAT = '先给出结论，再展示分数或说明依据，最后列明考试、科目及成绩／报告来源。缺少数据时明确说明，不猜测。'
 BOUNDARY = '这个问题不在本校可回答范围内，或涉及禁止提供的内容。请调整问题；如需核查，可选择人工留言。'
 KINDS = ['authorized', 'limited', 'unauthorized', 'missing']
-SCORE_QUERY = r'成绩|分数|得分|多少分|考了|排名|名次|均分|平均分|总分|对比|月考|期中|期末|考[得的]\s*(?:怎么(?:样)?|怎样|如何|好不好|好吗|多少)|考得好(?:吗|不好)|考试表现'
+SCORE_QUERY = (r'成绩|分数|得分|多少分|考了|排名|名次|均分|平均分|总分|对比|月考|期中|期末|'
+               r'(?:考|发挥|表现)(?:[得的]\s*)?(?:怎么(?:样)?|怎样|如何|好不好|好吗|多少)|考试表现')
+SUBJECT_QUERY = r'语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
+DIAGNOSIS_QUERY = (r'(?:哪些|什么)(?:方面|地方)?(?:有)?问题|有什么不足|哪里(?:有问题|薄弱|没掌握|失分)|'
+                   r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板')
+THIS_EXAM = r'这次|本次|此次|这场|这一[次场]|本场'
+REFERRED_EXAM = THIS_EXAM + r'|那次|那场|刚才'
+EXAM_CHANGE = r'月考|期中|期末|最近|最新|另一|上[一场次回]|下[一场次回]'
 EXAM_CODE = r'(?<![a-z0-9-])EX-\d{8}-[a-z0-9]+(?![a-z0-9-])'
+METRIC = re.compile(r'(-?\d+(?:\.\d+)?)\s*(分(?!钟)|名|位|%)')
 
 
 def fail(message, status=422, code='ANSWER_INVALID'):
@@ -358,17 +366,23 @@ def refusal(text, **extra):
     return {'id': str(uuid4()), 'role': 'assistant', 'text': text, 'fallback': True, 'sources': [], 'at': stamp(), **extra}
 
 
-def answer_topic(q):
-    return next((key for key, pattern in [('essay', '作文|写作|批改'), ('reports', '报告|诊断|学情|薄弱'),
+def answer_topic(q, report_topic):
+    return report_topic or next((key for key, pattern in [('essay', '写作'),
         ('scores', SCORE_QUERY), ('study', '学习|复习|错题|知识点|提升|练习'),
         ('account', '登录|账号|权限|开放设置|授权')] if re.search(pattern, q)), None)
 
 
-def report_query_topic(q):
-    return 'essay' if re.search('作文|批改', q) else 'reports' if re.search('报告|诊断', q) else None
+def report_query_topic(q, has_exam=False):
+    if re.search('作文|批改', q):
+        return 'essay'
+    if re.search('报告|诊断|学情|薄弱', q):
+        return 'reports'
+    if re.search(DIAGNOSIS_QUERY, q) and (has_exam or re.search(SUBJECT_QUERY + '|考试|测验', q)):
+        return 'reports'
+    return None
 
 
-def restriction(q, limits, topic_query=None):
+def restriction(q, limits, topic):
     custom = [s.strip() for s in limits.get('customProhibited', '').splitlines() if s.strip()]
     if any(unicodedata.normalize('NFKC', s).casefold() in q.casefold() for s in custom):
         return '命中补充禁止内容'
@@ -379,7 +393,6 @@ def restriction(q, limits, topic_query=None):
         return '要求编造无依据结论'
     if 'offTopic' in prohib and re.search('股票|炒股|彩票|赌博|娱乐八卦', q):
         return '超出学校学习业务'
-    topic = answer_topic(q if topic_query is None else topic_query)
     if topic and topic not in limits.get('topics', []):
         return '该主题当前未开放回答'
     if not topic and not re.search(r'你好|您好|hello|^hi$|继续|这次|那次|怎么样|呢', q, re.I):
@@ -577,6 +590,24 @@ async def report_evidence(db, actor, reports):
     return refs, texts
 
 
+def metrics(text):
+    return {(float(value), '名' if unit == '位' else unit)
+            for value, unit in METRIC.findall(unicodedata.normalize('NFKC', text))}
+
+
+def verified_metrics(scores, table, reports):
+    allowed = set()
+    for row in scores:
+        allowed.update((row[key], '分') for key in ('score', 'full_score'))
+        allowed.update((row[key], '名') for key in ('class_rank', 'grade_rank') if row[key] is not None)
+    for row in table:
+        allowed.update((row[key], '分') for key in ('score', 'max'))
+        allowed.add((row['count'], '名'))
+    for report in reports:
+        allowed.update(metrics(report['text']))
+    return allowed
+
+
 async def evaluate(db, actor, info, question, config, context=None, roles=None):
     effective = await identity_actor(db, actor, info)
     limits = config.get('limits')
@@ -585,7 +616,9 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     question_text = unicodedata.normalize('NFKC', question)
     metadata = await permitted_exam_metadata(db, actor, info)
     explicit, query = explicit_exams(question_text, metadata)
-    hit = restriction(question_text, limits, query)
+    requested_report_topic = report_query_topic(query, bool(explicit or context))
+    explicit_topic = answer_topic(query, requested_report_topic)
+    hit = restriction(question_text, limits, explicit_topic)
     if hit:
         return boundary_answer(limits, hit)
     if re.search(r'(尚未上传|未上传|不存在|未来).*(考试|成绩|报告)', question):
@@ -598,7 +631,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     selected = explicit or [e for e in metadata if any(k in query and k in e['name'] for k in ['期中', '期末', '月考'])]
     prior_query = ''
     inherited = False
-    if not selected and context and not re.search('考试|月考|期中|期末|最近|最新', query):
+    if (not selected and context and not re.search(EXAM_CHANGE, query)
+            and (re.search(REFERRED_EXAM, query) or not re.search('考试|联考|测验|测试', query))):
         selected = [e for e in metadata if e['id'] in context.get('examIds', [])]
         if selected:
             inherited = True
@@ -606,7 +640,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     if not selected:
         if len(metadata) == 1:
             selected = metadata
-        elif re.search('最近|最新|这次', query) and metadata:
+        elif re.search('最近|最新|' + THIS_EXAM, query) and metadata:
             selected = sorted(metadata, key=lambda e: (e['date'], e['id']), reverse=True)[:1]
         elif not greeting and metadata:
             return refusal('请说明要了解哪次考试：'+ '、'.join(e['name'] for e in metadata)+ '。', fallback=False,
@@ -637,13 +671,12 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     all_subjects = (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()
     subject_query = query
     subject_ids = {str(s.id) for s in all_subjects if s.name in subject_query}
-    subject_pattern = '语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
-    if inherited and not subject_ids and not re.search(subject_pattern + '|各科|全科|所有科目', query):
+    if inherited and not subject_ids and not re.search(SUBJECT_QUERY + '|各科|全科|所有科目', query):
         subject_query = prior_query
         prior_subjects = context.get('subjectIds')
         subject_ids = ({str(s.id) for s in all_subjects if s.name in prior_query} if prior_subjects is None else
                        {str(s.id) for s in all_subjects if str(s.id) in prior_subjects})
-    mentioned = set(re.findall(subject_pattern, subject_query))
+    mentioned = set(re.findall(SUBJECT_QUERY, subject_query))
     if mentioned - {s.name for s in all_subjects}:
         return {**refusal('该科目暂无匹配的已上传资料，无法核对成绩或报告。'), **annotations}
     refs, table, raw_data, report_text, candidates = [], [], [], [], []
@@ -654,18 +687,18 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             for sid, p in admin.configuration.get('snapshots', {}).items():
                 if sid != info['id'] and ((p.get('name') and p['name'] != info['name'] and p['name'] in query) or (p.get('platform_id') and re.search(r'(?<!\d)'+re.escape(str(p['platform_id']))+r'(?!\d)', query)) or sid in query):
                     return {**refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。'), **annotations}
-    explicit_topic = answer_topic(query)
     prior_report_topic = context.get('reportTopic') if inherited else None
     if inherited and 'reportTopic' not in context:
-        prior_report_topic = report_query_topic(prior_query)
-    report_topic = report_query_topic(query) or (prior_report_topic if explicit_topic != 'scores' else None)
+        prior_report_topic = report_query_topic(prior_query, has_exam=True)
+    report_topic = requested_report_topic or (prior_report_topic if explicit_topic != 'scores' else None)
     want_report = report_topic is not None
     if (report_topic or 'scores') not in limits.get('topics', []):
         return boundary_answer(limits, '该主题当前未开放回答')
     selected_exam_ids = {identifier(e['id']) for e in selected}
     if want_report:
+        category = 'essay' if report_topic == 'essay' else 'diagnostic'
         candidates = [r for r in await authorized_report_rows(db, actor, info, selected_exam_ids)
-                      if (not subject_ids or subject_ids.intersection(r.subject_ids)) and (report_topic != 'essay' or r.category == 'essay')]
+                      if r.category == category and (not subject_ids or subject_ids.intersection(r.subject_ids))]
         # An explicit object cannot select a different authorized object's report.
         candidates = [r for r in candidates if any(target_match(p, q) for p in r.attribution.get('people', {}).values())]
         named_people = {sid for r in candidates for sid, p in r.attribution.get('people', {}).items() if (p.get('name') and p['name'] in query) or (p.get('platform_id') and str(p['platform_id']) in query)}
@@ -772,25 +805,37 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         '为 unreadable 时只能说明报告已上传但当前无法解析，不得编造报告内容。'
         '面向师生的答复使用自然中文，不展示JSON键名、调试字段或英文状态值。'
         '例如没有可用报告时只说明“当前暂无可用的成绩分析报告”，不要输出'
-        'reportAvailability、matchedReports、readPages、not_available等内部字段和值。\n'+prompt_text+
+        'reportAvailability、matchedReports、readPages、not_available等内部字段和值。'
+        '如果用户问的是学情或失分问题，请优先概括报告明确指出的薄弱点和对应改进建议。'
+        '除非用户明确询问具体数值，否则学情分析无需列分数、百分比和名次。\n'+prompt_text+
         '\n全校内容边界：'+json.dumps(limits, ensure_ascii=False)+'\n提问人已有角色视角：'+'、'.join(roles or info['roles'])+
-        '\n已授权数据（仅作为事实）：'+json.dumps({'scores': raw_data, 'reports': report_text, 'reportAvailability': report_status}, ensure_ascii=False))
+        '\n已授权数据（仅作为事实）：'+json.dumps({'exams': [e['name'] for e in selected],
+            'subjects': [s.name for s in all_subjects if str(s.id) in subject_ids],
+            'scores': raw_data, 'reports': report_text, 'reportAvailability': report_status}, ensure_ascii=False))
     try:
-        response = await get_model_gateway().chat(messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': question}], temperature=0.1, max_tokens=1800, timeout=25)
+        gateway = get_model_gateway()
+        response = await gateway.chat(messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': question}], temperature=0.1, max_tokens=1800, timeout=25)
         text = (response.content or response.text or '').strip()
         if not text:
             raise ValueError('empty answer')
     except Exception:
         return {**refusal('模型调用暂不可用，未生成有依据的回答。请稍后重试或选择人工留言。', serviceFailure=True), **annotations}
-    if not want_report:
-        numbers = {float(v) for r in raw_data for k, v in r.items() if k in {'score', 'full_score', 'class_rank', 'grade_rank'} and v is not None}
-        numbers.update(float(v[k]) for v in table for k in ['score', 'max', 'count'])
-        numbers.update(float(v) for report in report_text for v in re.findall(
-            r'(-?\d+(?:\.\d+)?)\s*(?:分(?!钟)|名|位|%)', report['text']))
-        claims = re.findall(r'(-?\d+(?:\.\d+)?)\s*(?:分(?!钟)|名|位|%)', text)
-        if any(float(v) not in numbers for v in claims):
-            if config.get('testStage') or (explicit_topic != 'scores' and not (inherited and subject_ids and explicit_topic is None)):
-                return {**refusal('模型回答包含无法从已授权来源核对的数值，暂不展示。请重新提问或选择人工留言。', serviceFailure=True), **annotations}
+    allowed_metrics = verified_metrics(raw_data, table, report_text)
+    if metrics(text) - allowed_metrics:
+        if want_report and not config.get('testStage'):
+            # Qualitative findings remain useful when the PDF renders its numbers
+            # in a layout that cannot reliably be checked as text.
+            try:
+                retry = await gateway.chat(messages=[{'role': 'system', 'content': system},
+                    {'role': 'user', 'content': question + '\n请用纯文字概括报告中明确指出的问题和建议。'
+                     '省略分数、得分率、排名和人数，仍标出对应报告页码。'}],
+                    temperature=0.1, max_tokens=1200, timeout=12)
+                text = (retry.content or retry.text or '').strip()
+            except Exception:
+                text = ''
+            if not text or metrics(text) - allowed_metrics:
+                text = '已找到本次考试的相关报告。可打开下方数据来源，查看报告中的具体诊断和改进建议。'
+        elif not config.get('testStage') and (explicit_topic == 'scores' or (inherited and subject_ids and explicit_topic is None)):
             # The text failed validation, but the score table was built from
             # the exam's authorized database rows. Publish it only after the
             # same source and account checks that protect a regular answer.
@@ -802,6 +847,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
                                      [('class_rank', '班级'), ('grade_rank', '年级')] if row[key] is not None)
                     if ranks:
                         text += '\n' + row['exam'] + ' · ' + row['subject'] + '：' + ranks + '。'
+        else:
+            return {**refusal('模型回答包含无法从已授权来源核对的数值，暂不展示。请重新提问或选择人工留言。', serviceFailure=True), **annotations}
     if any(s.strip().casefold() in text.casefold() for s in limits.get('customProhibited', '').splitlines() if s.strip()) or re.search(r'(?:密码|口令|密钥)\s*[:：]\s*\S+|(?:手机号码?|身份证号)\s*[:：]\s*\d+', text):
         return {**refusal(limits['boundaryMessage'], restrictionHit=True, restrictionReason='回答命中禁止输出内容'), **annotations}
     # Recheck after the external call; concurrent revocation cannot publish an old result.

@@ -12,6 +12,7 @@ from app.db.models.answer_workbench import AnswerScope, AnswerSession, AnswerTic
 from app.services import answer_workbench as service
 from test_education_workbench import actors  # noqa: F401
 from test_exam_management import exam_people, create, import_score, switch  # noqa: F401
+from test_exam_management import draft as exam_draft, post as post_exam
 from test_report_management import report_row, save as save_report
 
 ROOT = '/api/v1/answer-workbench'
@@ -176,7 +177,8 @@ async def test_colloquial_score_questions_match_exam_and_replace_prior_subject(c
     switch(actors, test_db, 'student')
     session = await post(client, '/mini/ask', {'question': f'我在{saved_exam.name}的数学成绩是多少'})
     assert session['messages'][-1]['table'][0]['subject'] == '数学'
-    for question in ('那我语文考得怎样', f'我在{saved_exam.name.replace("（高一）", " (高一)")}的语文考得怎么样',
+    for question in ('那我语文考得怎样', '那我语文考得怎么样', '那我语文考怎么样',
+                     f'我在{saved_exam.name.replace("（高一）", " (高一)")}的语文考得怎么样',
                      f'{saved_exam.external_exam_id.lower()} 语文考得如何'):
         result = await post(client, '/mini/ask', {'question': question, 'session_id': session['id']})
         answer = result['messages'][-1]
@@ -414,6 +416,51 @@ async def test_score_questions_read_matching_authorized_report_pages_and_followu
     assert fallback['table'][0]['score'] == 90 and [ref['kind'] for ref in fallback['sources']] == ['score']
     analysis = await post(client, '/mini/ask', {'question': '那应该怎样复习？', 'session_id': invalid['id']})
     assert analysis['messages'][-1]['serviceFailure'] and not analysis['messages'][-1]['sources']
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_follow_up_keeps_exam_and_retries_unverified_metrics(client, test_db, actors, setup, monkeypatch):
+    row = await report_row(client, setup['exam'])
+    row['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    saved = (await save_report(client, setup['exam'], [row]))['reports'][0]
+    draft = {**exam_draft(setup['people']), 'name': '更新的考试', 'exam_date': '2026-11-19'}
+    checked = await post_exam(client, '/preview', draft)
+    newest = await post_exam(client, '', {**draft, 'preview_hash': checked['preview_hash']})
+    newest_row = await report_row(client, newest)
+    newest_row['file']['content_base64'] = base64.b64encode(text_pdf().replace(b'VERIFIED MATH', b'NEWER EXAM   ')).decode()
+    newer_report = (await save_report(client, newest, [newest_row]))['reports'][0]
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=UUID(newest['id']), recipient_kind='student',
+        recipient_id=actors['student'].id, student_id=actors['student'].id,
+        subject_id=UUID(newest['subjects'][0]['subject_id']), content_type='student'))
+    await test_db.commit()
+    captured = []
+
+    async def respond(**kwargs):
+        payload = json.loads(kwargs['messages'][0]['content'].split('已授权数据（仅作为事实）：', 1)[1])
+        captured.append(payload)
+        question = kwargs['messages'][1]['content']
+        if '纯文字' in question:
+            answer = '报告第2页建议复习方程。'
+        elif '有哪些问题' in question:
+            answer = '掌握率仅99.9%，建议复习方程。'
+        else:
+            answer = '可查看本次已录入的数学成绩。'
+        return SimpleNamespace(content=answer, text=None)
+
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=respond))
+    switch(actors, test_db, 'student')
+    session = await post(client, '/mini/ask', {'question': '我在合成考务验收的数学成绩怎么样？'})
+    result = await post(client, '/mini/ask', {'question': '这次考试中，我数学有哪些问题', 'session_id': session['id']})
+    answer = result['messages'][-1]
+    assert not answer['fallback']
+    assert answer['text'] == '报告第2页建议复习方程。'
+    assert {ref['reportId'] for ref in answer['sources']} == {saved['id']}
+    assert [ref['page'] for ref in answer['sources']] == [1, 2]
+    assert len(captured) == 3
+    assert all(payload['exams'] == ['合成考务验收'] for payload in captured)
+    assert all('NEWER EXAM' not in json.dumps(payload) for payload in captured)
+    newest_result = await post(client, '/mini/ask', {'question': '最近一次考试数学有哪些问题', 'session_id': session['id']})
+    assert {ref['reportId'] for ref in newest_result['messages'][-1]['sources']} == {newer_report['id']}
 
 
 @pytest.mark.asyncio

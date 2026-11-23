@@ -99,8 +99,9 @@ Page({
   async syncState() {
     if (this._syncing) return this._syncing;
     const pending = this.rpc('/mini/state').then(state => {
+      if (this._syncing !== pending) return state;
       const reports = present.reports(state.reports,state.exams);
-      this._sessions=state.sessions.slice().sort((a,b)=>(b.updatedAt||b.createdAt||'').localeCompare(a.updatedAt||a.createdAt||'') || b.id.localeCompare(a.id));
+      this._sessions=state.sessions;
       const sessions = this._sessions.map(row=>({id:row.id,title:row.title,updatedAt:row.updatedAt,
         questionCount:row.messages.filter(m=>m.role==='user').length}));
       const owner=api.auth().user.id;
@@ -109,7 +110,7 @@ Page({
       if (!this._sessionRestored) {
         let saved;
         try { saved=wx.getStorageSync(SESSION_KEY+owner); } catch (_) { /* Server history remains available. */ }
-        sessionId=saved && (saved.sessionId===null || typeof saved.sessionId==='string') ? saved.sessionId : (this._sessions[0]||{}).id;
+        sessionId=saved && typeof saved.sessionId==='string' && saved.sessionId || (this._sessions[0]||{}).id;
       }
       const session=this._sessions.find(s=>s.id===sessionId) || (sessionId ? this._sessions[0] : null);
       const ticket = state.tickets.find(t=>t.id===this.data.activeTicket);
@@ -143,6 +144,7 @@ Page({
     const current=api.auth();
     if (!current) return;
     this._sessionOwner=current.user.id; this._sessionRestored=true;
+    if (!id) return;
     try { wx.setStorageSync(SESSION_KEY+current.user.id,{sessionId:id}); } catch (_) { /* A future launch can use the server's latest conversation. */ }
   },
   ticketView(ticket) {
@@ -232,9 +234,7 @@ Page({
   async logout() {
     if (this.data.busy) return;
     this.setData({busy:true});
-    const current=api.auth();
     const failure=await this.releaseSchoolAccount();
-    if (current) { try { wx.removeStorageSync(SESSION_KEY+current.user.id); } catch (_) { /* Only a conversation ID is stored. */ } }
     this.resetSchoolView(); this.clearWechatState();
     this.setData({busy:false,offline:!!failure,lastUsedId:'',notice:failure?'已退出本机；网络异常，服务端登录撤销未确认。':''});
     this.setView('login');
@@ -243,7 +243,11 @@ Page({
     const target=event.currentTarget.dataset.view;
     if (this.data.busy || target===this.data.view) return;
     if (target==='history') this._historyReturn=this.data.view==='chat'?'chat':'tools';
-    try {await this.syncState();this.setView(target);}
+    try {
+      await this.syncState();
+      this.setView(target);
+      if (target==='chat' && this.data.messages.length) this.scrollBottom();
+    }
     catch (error) {this.handleError(error,'读取最新数据失败：');}
   },
   back() {
@@ -254,7 +258,10 @@ Page({
     else if (view==='ticketCompose') this.setView(this.data.ticketReturn);
     else if (view==='ticket') this.setView('tickets');
     else if (view==='audit'||view==='scope') this.setView('me');
-    else if (view==='history') this.setView(this._historyReturn||'chat');
+    else if (view==='history') {
+      this.setView(this._historyReturn||'chat');
+      if (this.data.view==='chat' && this.data.messages.length) this.scrollBottom();
+    }
     else this.setView('tools');
   },
   newChat() {
@@ -287,6 +294,7 @@ Page({
       const draft=this._askDraft;
       const response=await this.rpc('/mini/ask',{question:draft.question,session_id:draft.session_id},{key:draft.key});
       this._askDraft=null;completed=true;
+      this._syncing=null;
       this.setData({activeSession:response.id,chatDraft:'',canRetry:false,questionStatus:response.questionStatus,
         messages:this.presentMessages(response.messages,this.data.exams,this.data.reports),sessionTitle:response.title});
       this.rememberSession(response.id);

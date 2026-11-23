@@ -92,7 +92,7 @@ try{
   assert.equal(await page.data('messages.length'),0)
   page=await mini.reLaunch('/pages/workbench/index')
   await ready(page,async()=>await page.data('view')==='chat' && !await page.data('loading'))
-  assert.ok(!await page.data('activeSession'))
+  assert.equal(await page.data('activeSession'),rememberedSession)
   await (await page.$('#chatHistory')).tap();await ready(page,async()=>await page.data('view')==='history')
   await (await page.$('.session[data-id="'+rememberedSession+'"]')).tap();await ready(page,async()=>await page.data('view')==='chat')
   await (await page.$('.tab-item[data-view="tools"]')).tap();await ready(page,async()=>await page.data('view')==='tools')

@@ -91,7 +91,7 @@ try{
     await request(A+'/mini/ask',{question:'我可以查询哪些考试数据？',session_id:chat},student)
     await page.syncState();assert.equal(page.data.messages.at(-2).text,'我可以查询哪些考试数据？')
   })
-  await record('小程序重开恢复上次对话、问答页直达历史、主动新对话不会被刷新覆盖',async()=>{
+  await record('小程序恢复上次保存的对话，主动新对话只停留在当前页面',async()=>{
     await request(A+'/mini/ask',{question:'你好'},student)
     const reopened=await nativeRuntime(path.join(output,'reopen'),{storage:runtime.storage})
     try {
@@ -104,10 +104,21 @@ try{
       reopened.page.newChat();await reopened.page.syncState()
       assert.equal(reopened.page.data.activeSession,null)
       assert.equal(reopened.page.data.messages.length,0)
+      const afterNew=await nativeRuntime(path.join(output,'after-new'),{storage:runtime.storage})
+      try {
+        assert.equal(afterNew.page.data.activeSession,chat)
+        assert.ok(afterNew.page.data.messages.length)
+      } finally {afterNew.close()}
       await reopened.page.openSession(event({id:chat}))
       assert.equal(reopened.page.data.activeSession,chat)
       assert.ok(reopened.page.data.messages.length)
     } finally {reopened.close()}
+    runtime.storage.set('subject-assistant.last-session.v1:'+runtime.api.auth().user.id,{sessionId:null})
+    const legacy=await nativeRuntime(path.join(output,'legacy'),{storage:runtime.storage})
+    try {
+      assert.equal(legacy.page.data.messages[0].text,'你好')
+      assert.ok(legacy.page.data.activeSession)
+    } finally {legacy.close()}
   })
   await record('访问令牌失效时自动刷新，并发请求只刷新一次',async()=>{
     const before=runtime.requests.filter(r=>r.path==='/api/v1/auth/refresh').length
@@ -184,8 +195,10 @@ try{
     await page.loadPdfPage(1);assert.equal(page.data.pdfImage,'');assert.ok(page.data.pdfError)
   })
   await record('退出登录清空身份、草稿、会话、留言和临时报告文件',async()=>{
+    const sessionKey='subject-assistant.last-session.v1:'+runtime.api.auth().user.id
     await page.logout();assert.equal(page.data.view,'login');assert.equal(page.data.identity,null);assert.equal(page.data.messages.length,0)
-    assert.equal(page.data.ticketQuestion,'');assert.equal(page.data.pdfImage,'');assert.equal(page._files.length,0);assert.equal(runtime.storage.size,0)
+    assert.equal(page.data.ticketQuestion,'');assert.equal(page.data.pdfImage,'');assert.equal(page._files.length,0)
+    assert.deepEqual([...runtime.storage.entries()],[[sessionKey,{sessionId:chat}]])
   })
   await record('刷新凭据失效后清空历史内容并返回登录',async()=>{
     await login('teacher')

@@ -13,3 +13,5 @@
   margin: 18rpx 0 0; }
 .auth-option > text { flex: none; color: #587661; font-size: 22rpx; }
 .auth-option > view { min-width: 0; overflow-wrap: anywhere; }
+.conversation-heading { flex: none; padding: 4rpx 30rpx; border-bottom: 2rpx solid #e1e9e2; }
+.conversation-heading .quiet { color: #477758; }

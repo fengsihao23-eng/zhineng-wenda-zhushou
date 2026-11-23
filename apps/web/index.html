@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="site-layout">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
@@ -14,6 +14,16 @@
   </head>
   <body>
     <div id="root"></div>
+    <footer class="site-footer" aria-label="网站备案信息">
+      <div class="site-footer__icp">
+        <span>学情智诊</span>
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">粤ICP备2026178292号-1</a>
+      </div>
+      <a class="site-footer__police" href="https://beian.mps.gov.cn/#/query/webSearch?code=44170202000497" target="_blank" rel="noopener noreferrer">
+        <img src="/police-filing.png" alt="" width="15" height="16" />
+        <span>粤公网安备44170202000497号</span>
+      </a>
+    </footer>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
