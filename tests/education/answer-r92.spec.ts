@@ -210,7 +210,8 @@ o=io.BytesIO();b.save(o);sys.stdout.buffer.write(o.getvalue())`],{input:await te
   await post(request,`${examBase}/${exam.id}/permissions/student`,h,{...revoke,preview_hash:rp.headers()['x-exam-preview-hash']})
   await f.getByRole('button',{name:'上一页',exact:true}).click();await expect(f.locator('#pdfCanvasWrap').getByText('报告不存在、版本已变化或当前无权查看。')).toBeVisible()
   await f.getByLabel('返回',{exact:true}).click();await f.getByRole('button',{name:'学习工具',exact:true}).click();await f.getByRole('button',{name:/历史会话/}).click()
-  await f.getByRole('button',{name:/我在小程序学情闭环验收/}).click();await expect(f.getByText('当前权限或来源版本已变化，相关历史答复及来源已隐藏。')).toBeVisible()
+  await f.getByRole('button',{name:/我在小程序学情闭环验收/}).click()
+  await expect(f.getByText('当前权限或来源版本已变化，相关历史答复及来源已隐藏。')).toHaveCount(2)
 })
 
 test('提交响应丢失后保留输入并以同一请求重试，留言只建立一次', async ({ page, request }) => {
