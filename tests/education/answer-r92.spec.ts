@@ -27,7 +27,11 @@ async function adminLogin(page: Page) {
 }
 async function miniLogin(page: Page, kind = 'student') {
   if (process.env.QA_ANSWER_WEB === '1') {
-    await page.goto('/login'); await page.getByLabel('用户名').fill(fixture.users[kind]); await page.getByLabel('密码', { exact: true }).fill(process.env.QA_PASSWORD!); await page.getByRole('button', { name: '登录', exact: true }).click(); await expect(page.getByRole('button', { name:'退出登录', exact:true })).toBeVisible();
+    await page.goto('/login');
+    await page.getByLabel('用户名').fill(fixture.users[kind]);
+    await page.getByLabel('密码', { exact: true }).fill(process.env.QA_PASSWORD!);
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await expect(page).not.toHaveURL(/\/login$/, { timeout: 15000 });
     await page.goto(kind === 'student' ? '/chat' : '/teacher/chat');
     const f = page.frameLocator('iframe[title="智能问答助手"]'); await expect(f.getByLabel('输入问题')).toBeVisible();
     await expect(f.locator('.phone')).toHaveCount(0); await expect(page.locator('.app-sidebar')).toHaveCount(1);
@@ -193,8 +197,8 @@ o=io.BytesIO();b.save(o);sys.stdout.buffer.write(o.getvalue())`],{input:await te
   expect(diagnosis.fallback).toBe(false)
   expect(diagnosis.sources.map((source:any) => [source.reportId, source.page])).toEqual([[report.id, 1], [report.id, 2]])
   const diagnosisSource = f.locator('.message').last().getByRole('button',{name:/第2页/})
+  await expect(f.getByLabel('发送问题')).toBeEnabled()
   await expect(diagnosisSource).toBeVisible()
-  await diagnosisSource.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(evidence,'18-chinese-diagnosis.png'),fullPage:true})
   await diagnosisSource.click();await expect(f.getByRole('img',{name:'报告PDF第1页'})).toBeVisible()
   await f.getByRole('button',{name:'下一页',exact:true}).click();await expect(f.getByRole('img',{name:'报告PDF第2页'})).toBeVisible()
