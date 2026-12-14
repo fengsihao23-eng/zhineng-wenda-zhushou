@@ -1,5 +1,10 @@
-"""The deterministic model must be opt-in rather than an implicit fallback."""
+"""The gateway honors explicit provider configuration."""
+import json
+
+import httpx
 import pytest
+from openai import AsyncOpenAI
+from pydantic import SecretStr
 
 from app.ai.gateway import ModelGateway, ModelProviderUnavailableError
 from app.core.config import settings
@@ -20,3 +25,82 @@ async def test_missing_real_provider_fails_loudly(monkeypatch):
     gateway = ModelGateway()
     with pytest.raises(ModelProviderUnavailableError, match="没有可用的真实大模型"):
         await gateway.chat(model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+
+
+@pytest.fixture
+def cloudbase_settings(monkeypatch):
+    monkeypatch.setattr(settings, "MODEL_PROVIDER", "cloudbase")
+    monkeypatch.setattr(settings, "CLOUDBASE_ENV_ID", "fixture-env")
+    monkeypatch.setattr(settings, "CLOUDBASE_API_KEY", SecretStr("fixture-cloudbase-key"))
+    monkeypatch.setattr(settings, "CLOUDBASE_MODEL", "deepseek-v4-flash")
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "fixture-legacy-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "fixture-openai-key")
+    return settings
+
+
+@pytest.mark.parametrize("field,value", [
+    ("CLOUDBASE_ENV_ID", "untrusted.test/other-host"),
+    ("CLOUDBASE_API_KEY", SecretStr("")),
+    ("CLOUDBASE_MODEL", " "),
+])
+@pytest.mark.asyncio
+async def test_cloudbase_with_invalid_settings_has_no_fallback(monkeypatch, cloudbase_settings, field, value):
+    monkeypatch.setattr(cloudbase_settings, field, value)
+    gateway = ModelGateway()
+    assert gateway.runtime_status["available_providers"] == []
+    assert gateway.runtime_status["real_model_ready"] is False
+    with pytest.raises(ModelProviderUnavailableError):
+        await gateway.chat(messages=[{"role": "user", "content": "你好"}])
+
+
+@pytest.mark.parametrize("model,reasoning_effort", [("deepseek-v4-flash", None), ("hy4-flash", "high")])
+@pytest.mark.asyncio
+async def test_cloudbase_chat_and_stream_use_configured_endpoint_and_model(
+    monkeypatch, cloudbase_settings, model, reasoning_effort
+):
+    monkeypatch.setattr(cloudbase_settings, "CLOUDBASE_MODEL", model)
+    messages = [{"role": "user", "content": "你好"}]
+    metadata = {"id": "fixture-completion", "created": 1, "model": model}
+    requests = []
+
+    def mock_cloudbase(request):
+        assert request.method == "POST"
+        assert str(request.url) == "https://fixture-env.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions"
+        assert request.headers["Authorization"] == "Bearer fixture-cloudbase-key"
+        payload = json.loads(request.content)
+        assert payload["model"] == metadata["model"]
+        assert payload["messages"] == messages
+        assert "thinking" not in payload
+        assert payload.get("reasoning_effort") == reasoning_effort
+        requests.append(bool(payload.get("stream")))
+
+        if payload.get("stream"):
+            chunk = {
+                **metadata,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"content": "你好"}, "finish_reason": "stop"}],
+            }
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={
+            **metadata,
+            "object": "chat.completion",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "你好"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mock_cloudbase)) as client:
+        monkeypatch.setattr("app.ai.providers.openai_compatible.AsyncOpenAI",
+                            lambda **options: AsyncOpenAI(**options, http_client=client))
+        gateway = ModelGateway()
+        assert gateway.runtime_status["available_providers"] == ["cloudbase"]
+        assert gateway.runtime_status["default_model"] == metadata["model"]
+        assert gateway.runtime_status["reasoning_effort"] == reasoning_effort
+        assert gateway.runtime_status["real_model_ready"] is True
+
+        reply = await gateway.chat(messages=messages)
+        assert (reply.provider, reply.content, reply.usage.total_tokens) == ("CloudBase", "你好", 5)
+        chunks = [chunk async for chunk in gateway.stream(model="deepseek-legacy", messages=messages)]
+        assert [chunk.text for chunk in chunks] == ["你好"]
+
+    assert requests == [False, True]

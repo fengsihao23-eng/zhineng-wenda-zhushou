@@ -3,7 +3,7 @@
 """
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List, Union, Literal
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from secrets import token_urlsafe
 
 
@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     DEEPSEEK_API_BASE: str = "https://api.deepseek.com"
     DEEPSEEK_MODEL: str = "deepseek-flash"
     DEEPSEEK_THINKING: Literal["enabled", "disabled"] = "disabled"
+    CLOUDBASE_ENV_ID: str = ""
+    CLOUDBASE_API_KEY: SecretStr = SecretStr("")
+    CLOUDBASE_MODEL: str = ""
     # ``fake`` is an explicit test-only mode.  ``auto`` selects the first
     # configured real provider and never silently falls back to fake.
     MODEL_PROVIDER: str = "auto"

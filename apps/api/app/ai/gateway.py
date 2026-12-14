@@ -3,6 +3,7 @@ Model Gateway
 """
 import asyncio
 import logging
+import re
 from typing import AsyncIterator, Optional
 from decimal import Decimal
 
@@ -47,8 +48,30 @@ class ModelGateway:
         if mode == "fake":
             self.providers["fake"] = FakeModelProvider()
             return
+        if mode == "cloudbase":
+            env_id = settings.CLOUDBASE_ENV_ID.strip().lower()
+            api_key = settings.CLOUDBASE_API_KEY.get_secret_value().strip()
+            model = settings.CLOUDBASE_MODEL.strip()
+            valid_env_id = re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", env_id)
+            if not valid_env_id or not _usable_key(api_key) or not model:
+                logger.error(
+                    "cloudbase_model_not_configured",
+                    extra={"hint": "Check CLOUDBASE_ENV_ID, CLOUDBASE_API_KEY, and CLOUDBASE_MODEL."},
+                )
+                return
+            self.providers["cloudbase"] = OpenAICompatibleProvider(
+                name="CloudBase",
+                base_url=f"https://{env_id}.api.tcloudbasegateway.com/v1/ai/cloudbase",
+                api_key=api_key,
+                default_model=model,
+                # CloudBase billing is tracked in resource points in its console.
+                price_per_1k_input=Decimal("0"),
+                price_per_1k_output=Decimal("0"),
+                extra_body={"reasoning_effort": "high"} if model == "hy4-flash" else None,
+            )
+            return
         if mode not in {"auto", "openai", "deepseek"}:
-            raise ValueError("MODEL_PROVIDER must be one of auto, openai, deepseek, fake")
+            raise ValueError("MODEL_PROVIDER must be one of auto, openai, deepseek, cloudbase, fake")
         # DeepSeek Provider
         if _usable_key(settings.DEEPSEEK_API_KEY) and mode in {"auto", "deepseek"}:
             self.providers["deepseek"] = DeepSeekProvider(
@@ -93,7 +116,7 @@ class ModelGateway:
             provider = next(iter(self.providers.values()), None)
         if not provider:
             raise ModelProviderUnavailableError(
-                "没有可用的真实大模型 Provider。请配置 OPENAI_API_KEY 或 DEEPSEEK_API_KEY；"
+                "没有可用的真实大模型 Provider。请检查所选模型供应商的服务端配置。"
                 "仅在测试环境显式设置 MODEL_PROVIDER=fake。"
             )
 
@@ -112,6 +135,7 @@ class ModelGateway:
         """统一对话调用"""
         model = model or settings.DEFAULT_MODEL
         provider = self._get_provider(model)
+        model = self._model_for_provider(provider, model)
 
         # 转换ChatMessage对象为dict
         message_dicts = []
@@ -127,7 +151,7 @@ class ModelGateway:
         try:
             response = await asyncio.wait_for(
                 provider.chat(
-                    model=self._model_for_provider(provider, model),
+                    model=model,
                     messages=message_dicts,
                     tools=tools,
                     temperature=temperature,
@@ -183,8 +207,10 @@ class ModelGateway:
 
     @staticmethod
     def _model_for_provider(provider: BaseProvider, model: str) -> str:
-        """Avoid sending a GPT model name to a DeepSeek endpoint in auto mode."""
+        """Resolve the model name accepted by the selected provider."""
         default_model = getattr(provider, "default_model", None)
+        if default_model and provider.name == "CloudBase":
+            return default_model
         if default_model and provider.name.lower().startswith("deepseek") and "deepseek" not in (model or "").lower():
             return default_model
         if default_model and provider.name.lower().startswith("openai") and "deepseek" in (model or "").lower():
@@ -193,13 +219,21 @@ class ModelGateway:
 
     @property
     def runtime_status(self) -> dict[str, object]:
-        configured = settings.MODEL_PROVIDER.lower()
+        configured = settings.MODEL_PROVIDER.strip().lower()
         available = list(self.providers.keys())
+        default_model = settings.DEFAULT_MODEL
+        if configured == "deepseek":
+            default_model = settings.DEEPSEEK_MODEL
+        elif configured == "cloudbase":
+            default_model = settings.CLOUDBASE_MODEL.strip()
+        cloudbase = self.providers.get("cloudbase")
+        options = cloudbase.extra_body if isinstance(cloudbase, OpenAICompatibleProvider) else None
         return {
             "configured_provider": configured,
             "available_providers": available,
-            "default_model": settings.DEEPSEEK_MODEL if configured == "deepseek" else settings.DEFAULT_MODEL,
+            "default_model": default_model,
             "thinking": settings.DEEPSEEK_THINKING if configured == "deepseek" else None,
+            "reasoning_effort": (options or {}).get("reasoning_effort"),
             "real_model_ready": any(name != "fake" for name in available),
             "test_model_enabled": "fake" in available,
         }

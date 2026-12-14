@@ -63,6 +63,9 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-auto}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-4o-mini}
+      CLOUDBASE_ENV_ID: ${CLOUDBASE_ENV_ID:-}
+      CLOUDBASE_API_KEY: ${CLOUDBASE_API_KEY:-}
+      CLOUDBASE_MODEL: ${CLOUDBASE_MODEL:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_API_BASE: ${DEEPSEEK_API_BASE:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
