@@ -1,12 +1,14 @@
 """r92 workflows. All data reads are evaluated as the question owner, including trials."""
 from copy import deepcopy
+from collections import defaultdict
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 import json
 import re
 import unicodedata
 from zoneinfo import ZoneInfo
-from sqlalchemy import select, update, func
+from sqlalchemy import Uuid, cast, func, null, select, true, type_coerce, union_all, update
+from sqlalchemy.dialects.postgresql import JSONB as PgJSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.api.deps import AuthenticatedUser
@@ -231,12 +233,7 @@ async def catalog(db, actor):
                                 .order_by(StudentYearClass.academic_year.desc()))).all():
         placements.setdefault(row.student_id, row)
     school = await db.get(School, actor.school_id)
-    grants = {}
-    for grant in (await db.scalars(select(ExamQueryGrant).where(ExamQueryGrant.school_id == actor.school_id))).all():
-        grants.setdefault((grant.recipient_kind, grant.recipient_id), []).append(grant)
-    subjects = {str(s.id): s.name for s in (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()}
-    exams = {e.id: (e, c) for e, c in (await db.execute(select(Exam, ExamAdministration)
-        .join(ExamAdministration, ExamAdministration.id == Exam.id).where(Exam.school_id == actor.school_id))).all()}
+    scopes = await catalog_exam_metadata(db, actor.school_id)
     entries = []
     for user in users:
         try:
@@ -244,12 +241,65 @@ async def catalog(db, actor):
             student = students.get(user.id) if 'STUDENT' in codes else None
             teacher = teachers.get(user.id) if 'TEACHER' in codes else None
             p = person_summary(user, codes, student, teacher, placements.get(student.id) if student else None, school, True)
-            p['scope'] = exam_metadata(grants.get((p['role'], identifier(p['id'])), []), subjects, exams)
+            p['scope'] = scopes.get((p['role'], identifier(p['id'])), [])
             p['stages'] = list(dict.fromkeys(p['stages']+[stage_for(g) for e in p['scope'] for g in e['grades']]))
             entries.append(p)
         except ApiError:
             continue
     return entries
+
+
+async def catalog_exam_metadata(db, school_id):
+    """Read unique scope labels, without loading the expanded grant matrix."""
+    grant = ExamQueryGrant
+    recipient = (grant.recipient_kind, grant.recipient_id, grant.exam_id)
+    school_grants = grant.school_id == school_id
+    # Deduplicate student membership before joining the frozen exam snapshots.
+    people = select(*recipient, grant.student_id).where(school_grants).distinct().cte('granted_students')
+    snapshot_data = ExamAdministration.configuration['snapshots']
+    if db.bind.dialect.name == 'postgresql':
+        people = people.prefix_with('MATERIALIZED', dialect='postgresql')
+        snapshots = func.jsonb_each(snapshot_data).table_valued('key', 'value')
+        student_id = cast(snapshots.c.key, Uuid)
+        grade = type_coerce(snapshots.c.value, PgJSONB)['grade'].astext
+    else:
+        snapshots = func.json_each(snapshot_data).table_valued('key', 'value')
+        student_id = func.replace(snapshots.c.key, '-', '')
+        grade = func.json_extract(snapshots.c.value, '$.grade')
+    grades = select(ExamAdministration.id.label('exam_id'), student_id.label('student_id'),
+                    func.coalesce(grade, '').label('grade')).join_from(ExamAdministration, snapshots, true()).where(
+        ExamAdministration.school_id == school_id).cte('snapshot_grades').prefix_with('MATERIALIZED', dialect='postgresql')
+    grade_rows = select(people.c.recipient_kind, people.c.recipient_id, people.c.exam_id, cast(null(), Uuid), null(), grades.c.grade).join(
+        grades, (people.c.exam_id == grades.c.exam_id) & (people.c.student_id == grades.c.student_id)).distinct()
+    labels = select(*recipient, grant.subject_id, grant.content_type, null()).where(school_grants).distinct()
+    # One statement keeps grades and subjects on the same grant snapshot.
+    scope_rows = await db.execute(union_all(labels, grade_rows))
+    exams = {exam.id: exam for exam in (await db.scalars(select(Exam).join(ExamAdministration, ExamAdministration.id == Exam.id)
+        .where(Exam.school_id == school_id, ExamAdministration.school_id == school_id)
+        .order_by(Exam.start_date.desc(), Exam.id))).all()}
+    subjects = dict((await db.execute(select(Subject.id, Subject.name).where(Subject.school_id == school_id))).all())
+    grade_labels = defaultdict(set)
+    matches = defaultdict(lambda: defaultdict(lambda: (set(), set())))
+    for kind, uid, exam_id, subject, content, grade_label in scope_rows:
+        if subject is None:
+            grade_labels[kind, uid, exam_id].add(grade_label)
+        elif exam_id in exams:
+            subject_ids, types = matches[kind, uid][exam_id]
+            subject_ids.add(subject)
+            types.add(content)
+
+    exam_order = {eid: position for position, eid in enumerate(exams)}
+    result = {}
+    for (kind, uid), by_exam in matches.items():
+        scope = []
+        for eid in sorted(by_exam, key=exam_order.__getitem__):
+            exam = exams[eid]
+            subject_ids, types = by_exam[eid]
+            scope.append({'id': str(eid), 'name': exam.name, 'code': exam.external_exam_id, 'date': str(exam.start_date or ''),
+                          'grades': sorted(grade_labels[kind, uid, eid]), 'types': sorted(types),
+                          'subjects': [{'k': str(sid), 'n': subjects.get(sid, str(sid))} for sid in sorted(subject_ids)]})
+        result[kind, uid] = scope
+    return result
 
 
 async def permitted_exam_metadata(db, actor, info):

@@ -7,7 +7,8 @@ import zipfile
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
-from sqlalchemy import select, delete, func
+from sqlalchemy import case, select, delete, func
+from sqlalchemy.orm import defer
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 import xlrd
@@ -46,15 +47,21 @@ def class_key(student):
     return student["grade"] + " / " + student["class_number"]
 
 
-async def options(db, actor, year=None):
+async def options(db, actor, year=None, include_students=True):
     school = await student_roster.school(db, actor.school_id)
     current = student_roster.current_year(school)
-    records = (await db.scalars(select(StudentYearClass).where(StudentYearClass.school_id == actor.school_id))).all()
-    years = sorted({current, *(r.academic_year for r in records)}, reverse=True)
+    school_years = await db.scalars(select(StudentYearClass.academic_year).where(
+        StudentYearClass.school_id == actor.school_id).distinct())
+    years = sorted({current, *school_years}, reverse=True)
     year = year or current
     if year not in years:
         fail("请从系统已有学年中选择考试学年。")
-    historic = {r.student_id: r for r in records if r.academic_year == year}
+    result = {"current_year": current, "academic_year": year, "years": years, "school": school.name,
+              "students": [], "score_types": SCORE_TYPES, "diagnosis_types": DIAG_TYPES, "essay_types": ESSAY_TYPES}
+    if not include_students:
+        return result
+    historic = {r.student_id: r for r in await db.scalars(select(StudentYearClass).where(
+        StudentYearClass.school_id == actor.school_id, StudentYearClass.academic_year == year))}
     classes = await student_roster.class_map(db, actor.school_id)
     students = []
     for student, user in await student_roster.people(db, actor.school_id):
@@ -63,12 +70,12 @@ async def options(db, actor, year=None):
         record = historic.get(student.id)
         if not record and year != current:
             continue
-        view = student_roster.person_view(student, user, school, classes)
         if record:
             if record.status != "active":
                 continue
             grade, number = record.grade, record.class_number
         else:
+            view = student_roster.person_view(student, user, school, classes)
             grade, number = view["grade"], view["class_number"]
         if not grade or not number:
             continue
@@ -76,8 +83,7 @@ async def options(db, actor, year=None):
                          "account": user.username if user else "", "grade": grade, "class_number": number,
                          "class_id": str(record.class_id if record else student.class_id) if (record.class_id if record else student.class_id) else None,
                          "external_class_id": student.external_class_id, "academic_year": year, "school": school.name})
-    return {"current_year": current, "academic_year": year, "years": years, "school": school.name,
-            "students": students, "score_types": SCORE_TYPES, "diagnosis_types": DIAG_TYPES, "essay_types": ESSAY_TYPES}
+    return {**result, "students": students}
 
 
 async def teacher_options(db, actor):
@@ -163,8 +169,27 @@ def roster_ids(config):
     return sorted({sid for subject in config["subjects"] for sid in subject["student_ids"]})
 
 
+def required_subjects(config):
+    required = defaultdict(set)
+    for subject in config["subjects"]:
+        for sid in subject["student_ids"]:
+            required[sid].add(subject["subject_id"])
+    return required
+
+
+def open_state(required, teachers, students):
+    if teachers and required and all(subjects <= set(students.get(sid, {}).get("subjects", []))
+                                    for sid, subjects in required.items()):
+        return "open"
+    return "part" if teachers or students else "none"
+
+
+OPEN_STATE_LABEL = {"open": "已开放", "part": "部分开放", "none": "未开放"}
+
+
 async def files_for(db, actor, identifier):
-    return (await db.scalars(select(ExamScoreFile).where(ExamScoreFile.school_id == actor.school_id,
+    return (await db.scalars(select(ExamScoreFile).options(defer(ExamScoreFile.original_content, raiseload=True))
+        .where(ExamScoreFile.school_id == actor.school_id,
         ExamScoreFile.exam_id == identifier, ExamScoreFile.status == "imported"))).all()
 
 
@@ -182,32 +207,66 @@ async def detail(db, actor, identifier):
         ExamQueryPolicy.exam_id == identifier))).all()
     teachers = {str(p.recipient_id): p.configuration for p in policies if p.recipient_kind == "teacher"}
     students = {str(p.recipient_id): p.configuration for p in policies if p.recipient_kind == "student" and p.configuration.get("subjects")}
-    ids = roster_ids(item.configuration)
-    required = {sid: [s["subject_id"] for s in item.configuration["subjects"] if sid in s["student_ids"]] for sid in ids}
-    all_open = bool(ids) and all(set(required[sid]) <= set(students.get(sid, {}).get("subjects", [])) for sid in ids)
-    state = "open" if teachers and all_open else "part" if teachers or students else "none"
+    required = required_subjects(item.configuration)
+    state = open_state(required, teachers, students)
     current_subjects = {s["subject_id"] for s in item.configuration["subjects"]}
     return {"id": str(exam.id), "exam_id": exam.external_exam_id or str(exam.id), "revision": item.revision,
-            **item.configuration, "participant_count": len(ids), "teacher_permissions": teachers, "student_permissions": students,
-            "open_state": state, "open_state_label": {"open": "已开放", "part": "部分开放", "none": "未开放"}[state],
+            **item.configuration, "participant_count": len(required), "teacher_permissions": teachers, "student_permissions": students,
+            "open_state": state, "open_state_label": OPEN_STATE_LABEL[state],
             "score_files": {str(f.subject_id): {**data(f, "id", "filename", "created_at"), **score_row_counts(f.rows)} for f in files if str(f.subject_id) in current_subjects}}
 
 
-async def listing(db, actor, search="", year="", state="", grade="", subject="", page=1, page_size=20):
-    query = select(ExamAdministration.id).join(Exam, Exam.id == ExamAdministration.id).where(ExamAdministration.school_id == actor.school_id)
+async def listing(db, actor, search="", year="", state="", grade="", subject="", page=1, page_size=20, summary=False):
+    query = select(Exam.id, Exam.external_exam_id, ExamAdministration.configuration).join(
+        ExamAdministration, ExamAdministration.id == Exam.id).where(
+        Exam.school_id == actor.school_id, ExamAdministration.school_id == actor.school_id)
     if search:
         query = query.where(Exam.name.contains(search, autoescape=True) | Exam.external_exam_id.contains(search, autoescape=True))
     if year:
         query = query.where(Exam.academic_year == year)
-    # Configuration filters and open-state derive from the persisted snapshot.
-    items = [await detail(db, actor, identifier) for identifier in (await db.scalars(query.order_by(Exam.created_at.desc(), Exam.id))).all()]
-    grades = sorted({s["grade"] for item in items for s in item["snapshots"].values()})
-    subjects = sorted({s["name"] for item in items for s in item["subjects"]})
-    items = [item for item in items if (not state or item["open_state"] == state)
-             and (not grade or any(s["grade"] == grade for sid, s in item["snapshots"].items() if sid in roster_ids(item)))
-             and (not subject or any(s["name"] == subject for s in item["subjects"]))]
-    return {"items": items[(page-1)*page_size:page*page_size], "total": len(items), "page": page, "page_size": page_size,
-            "grades": grades, "subjects": subjects}
+    exams = (await db.execute(query.order_by(Exam.created_at.desc(), Exam.id))).all()
+    grades = sorted({snap["grade"] for _, _, config in exams for snap in config["snapshots"].values()})
+    subjects = sorted({entry["name"] for _, _, config in exams for entry in config["subjects"]})
+    policy = ExamQueryPolicy
+    permissions = defaultdict(lambda: (set(), {}))
+    rows = await db.execute(select(policy.exam_id, policy.recipient_kind, policy.recipient_id,
+        case((policy.recipient_kind == "student", policy.configuration))).where(
+        policy.school_id == actor.school_id, policy.exam_id.in_([eid for eid, _, _ in exams])))
+    for eid, kind, uid, configuration in rows:
+        teachers, students = permissions[eid]
+        if kind == "teacher":
+            teachers.add(uid)
+        elif kind == "student" and configuration.get("subjects"):
+            students[str(uid)] = configuration
+
+    matching = []
+    for eid, code, config in exams:
+        required = required_subjects(config)
+        teachers, students = permissions[eid]
+        status = open_state(required, teachers, students)
+        if (state and status != state or grade and not any(config["snapshots"].get(sid, {}).get("grade") == grade for sid in required)
+                or subject and not any(entry["name"] == subject for entry in config["subjects"])):
+            continue
+        matching.append((eid, code, config, len(required), len(teachers), len(students), status))
+
+    page_rows = matching[(page-1)*page_size:page*page_size]
+    if summary:
+        imported = defaultdict(set)
+        rows = await db.execute(select(ExamScoreFile.exam_id, ExamScoreFile.subject_id).where(
+            ExamScoreFile.school_id == actor.school_id, ExamScoreFile.status == "imported",
+            ExamScoreFile.exam_id.in_([row[0] for row in page_rows])).distinct())
+        for eid, sid in rows:
+            imported[eid].add(str(sid))
+        items = [{"id": str(eid), "exam_id": code or str(eid), "name": config["name"],
+                  "academic_year": config["academic_year"], "exam_date": config["exam_date"],
+                  "participant_count": people, "subject_count": len(config["subjects"]),
+                  "score_file_count": len(imported[eid] & {s["subject_id"] for s in config["subjects"]}),
+                  "teacher_permission_count": teachers, "student_permission_count": students,
+                  "open_state": status, "open_state_label": OPEN_STATE_LABEL[status]}
+                 for eid, code, config, people, teachers, students, status in page_rows]
+    else:
+        items = [await detail(db, actor, row[0]) for row in page_rows]
+    return {"items": items, "total": len(matching), "page": page, "page_size": page_size, "grades": grades, "subjects": subjects}
 
 
 async def preview(db, actor, body, identifier=None):

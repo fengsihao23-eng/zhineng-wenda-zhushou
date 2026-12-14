@@ -4,6 +4,7 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosError } from 'axios';
 import { getToken, getRefreshToken, setToken, clearAuth } from '../utils/auth';
 import { refreshTokenApi } from './auth';
+import { ApiError } from './http';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
@@ -99,8 +100,10 @@ axiosInstance.interceptors.response.use(
         return axiosInstance(originalRequest);
       } catch (refreshError) {
         processQueue(refreshError, null);
-        clearAuth();
-        window.location.href = '/login';
+        if (refreshError instanceof ApiError && (refreshError.status === 401 || refreshError.status === 403)) {
+          clearAuth();
+          window.location.href = '/login';
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;

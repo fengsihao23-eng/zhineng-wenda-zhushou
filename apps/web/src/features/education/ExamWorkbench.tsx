@@ -17,6 +17,12 @@ const DEFAULT_SUBJECTS = [['语文', 150], ['数学', 150], ['英语', 150], ['�
 type Person = { id: string; platform_id: string; name: string; account: string; grade: string; class_number: string; class_id?: string | null; academic_year?: string }
 type ExamSubject = { key: string; subject_id?: string; name: string; full_score: number | string; student_ids: string[] }
 type ExamData = { id: string; exam_id: string; revision: number; name: string; academic_year: string; exam_date: string; participant_count: number; subjects: ExamSubject[]; snapshots: Record<string, Person>; score_files: Record<string, { id: string; filename: string; row_count: number; absent_count: number; blank_score_count: number }>; teacher_permissions: Record<string, any>; student_permissions: Record<string, { subjects: string[] }>; open_state_label: string; open_state: string }
+type ExamSummary = Pick<ExamData, 'id' | 'exam_id' | 'name' | 'academic_year' | 'exam_date' | 'participant_count' | 'open_state' | 'open_state_label'> & {
+  subject_count: number
+  score_file_count: number
+  teacher_permission_count: number
+  student_permission_count: number
+}
 type ScopeOptions = { current_year: string; academic_year: string; years: string[]; students: Person[]; school: string }
 type Preview = { configuration: any; preview_hash: string; participant_count: number; duplicates: Array<{ id: string; name: string }>; summary: Record<string, Record<string, number>>; changes: Array<{ subject: string; before: ExamSubject | null; after: ExamSubject | null; added: string[]; removed: string[] }>; linked_data: { score_records?: number; reports?: number }; permission_note: string }
 type View = 'create' | 'config' | 'adjust' | 'import' | 'scores' | 'permissions' | 'logs' | null
@@ -73,8 +79,8 @@ function MixedCheck({ checked, mixed = false, onChange, children, disabled = fal
 export function ExamWorkbench({ writable }: { writable: boolean }) {
   const [filters, setFilters] = useState({ search: '', academic_year: '', state: '', grade: '', subject: '' })
   const pagination = usePagination(JSON.stringify(filters)), { page, pageSize } = pagination
-  const list = useJsonQuery<{ items: ExamData[]; total: number; grades: string[]; subjects: string[] }>(`${EXAM_ROOT}?${new URLSearchParams({ ...filters, page: String(page), page_size: String(pageSize) })}`)
-  const scope = useJsonQuery<ScopeOptions>(`${EXAM_ROOT}/options`)
+  const list = useJsonQuery<{ items: ExamSummary[]; total: number; grades: string[]; subjects: string[] }>(`${EXAM_ROOT}?${new URLSearchParams({ ...filters, page: String(page), page_size: String(pageSize), summary: 'true' })}`)
+  const scope = useJsonQuery<ScopeOptions>(`${EXAM_ROOT}/options?include_students=false`)
   const [view, setView] = useState<View>(null), [selectedId, setSelectedId] = useState(''), [notice, setNotice] = useState('')
   const detail = useJsonQuery<ExamData>(`${EXAM_ROOT}/${selectedId}`, !!selectedId && !!view && !['create', 'logs'].includes(view))
   const client = useQueryClient()
@@ -87,6 +93,7 @@ export function ExamWorkbench({ writable }: { writable: boolean }) {
   return <section className="exam-workbench" aria-label="考务管理">
     <div className="exam-heading"><div><h2>考试列表</h2><p>创建考试、导入成绩，并为教师和学生配置查询权限。</p></div><div className="exam-actions">{writable && <button className="primary-button" onClick={() => open('create')}>＋ 创建考试</button>}<button onClick={() => open('logs')}>操作记录</button></div></div>
     {notice && <p className="exam-success" role="status">{notice}</p>}
+    <ErrorDisplay error={scope.error} title="学年筛选加载失败" onRetry={scope.isFetching ? undefined : () => { void scope.refetch() }} />
     <div className="exam-filters"><input aria-label="搜索考试" placeholder="搜索考试名称 / 考试ID" value={filters.search} onChange={e => setFilters({ ...filters, search: e.target.value })} />
       <select aria-label="考试学年筛选" value={filters.academic_year} onChange={e => setFilters({ ...filters, academic_year: e.target.value })}><option value="">全部学年</option>{scope.data?.years.map(y => <option key={y}>{y}</option>)}</select>
       <select aria-label="成绩开放状态筛选" value={filters.state} onChange={e => setFilters({ ...filters, state: e.target.value })}><option value="">全部开放状态</option><option value="none">未开放</option><option value="part">部分开放</option><option value="open">已开放</option></select>
@@ -94,7 +101,7 @@ export function ExamWorkbench({ writable }: { writable: boolean }) {
       <select aria-label="科目筛选" value={filters.subject} onChange={e => setFilters({ ...filters, subject: e.target.value })}><option value="">全部科目</option>{list.data?.subjects.map(s => <option key={s}>{s}</option>)}</select>
     </div>
     <QueryState query={list}><Table headers={['考试名称', '考试ID', '考试学年', '考试日期', '科目', '参试人数', '成绩开放', '操作']}>
-      {list.data?.items.map(exam => <tr key={exam.id}><td><strong>{exam.name}</strong><div className="exam-muted">{Object.keys(exam.score_files).length ? `已导入 ${Object.keys(exam.score_files).length}/${exam.subjects.length} 科` : '待导入成绩'}</div></td><td className="exam-code">{exam.exam_id}</td><td>{exam.academic_year}</td><td>{exam.exam_date}</td><td>{exam.subjects.length} 科</td><td>{exam.participant_count} 人</td><td><span className={`exam-tag ${exam.open_state}`}>{exam.open_state_label}</span><div className="exam-muted">教师已授权 {Object.keys(exam.teacher_permissions).length} 人<br />学生已授权 {Object.keys(exam.student_permissions).length}/{exam.participant_count} 人</div></td><td><div className="exam-row-actions">{writable && <><button onClick={() => open('adjust', exam.id)}>调整考试范围</button><button onClick={() => open('import', exam.id)}>导入成绩</button></>}<button disabled={!Object.keys(exam.score_files).length} onClick={() => open('scores', exam.id)}>查看已导入成绩</button>{writable && <button disabled={!Object.keys(exam.score_files).length} onClick={() => open('permissions', exam.id)}>成绩开放设置</button>}<button onClick={() => open('config', exam.id)}>查看配置</button></div></td></tr>)}
+      {list.data?.items.map(exam => <tr key={exam.id}><td><strong>{exam.name}</strong><div className="exam-muted">{exam.score_file_count ? `已导入 ${exam.score_file_count}/${exam.subject_count} 科` : '待导入成绩'}</div></td><td className="exam-code">{exam.exam_id}</td><td>{exam.academic_year}</td><td>{exam.exam_date}</td><td>{exam.subject_count} 科</td><td>{exam.participant_count} 人</td><td><span className={`exam-tag ${exam.open_state}`}>{exam.open_state_label}</span><div className="exam-muted">教师已授权 {exam.teacher_permission_count} 人<br />学生已授权 {exam.student_permission_count}/{exam.participant_count} 人</div></td><td><div className="exam-row-actions">{writable && <><button onClick={() => open('adjust', exam.id)}>调整考试范围</button><button onClick={() => open('import', exam.id)}>导入成绩</button></>}<button disabled={!exam.score_file_count} onClick={() => open('scores', exam.id)}>查看已导入成绩</button>{writable && <button disabled={!exam.score_file_count} onClick={() => open('permissions', exam.id)}>成绩开放设置</button>}<button onClick={() => open('config', exam.id)}>查看配置</button></div></td></tr>)}
     </Table>{!list.data?.items.length && <p className="inline-empty">没有匹配的考试。{writable ? '可点击“创建考试”开始配置。' : '请调整筛选条件。'}</p>}</QueryState>
     {list.data && <Pager {...pagination} total={list.data.total} />}
     {view && <DetailDialog title={titles[view]} onClose={() => setView(null)}><div className="exam-dialog">

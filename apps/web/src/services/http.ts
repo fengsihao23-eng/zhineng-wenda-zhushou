@@ -6,6 +6,8 @@ export class ApiError extends Error {
   }
 }
 
+export const REQUEST_TIMEOUT_MESSAGE = '服务响应超时，请稍后重试。'
+
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
 }
@@ -18,16 +20,24 @@ export function errorMessage(error: unknown, fallback = '操作失败，请稍�
   return message || fallback
 }
 
-export async function safeFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export async function safeFetch(input: string, init: RequestInit = {}, timeoutMs?: number): Promise<Response> {
+  const deadline = timeoutMs === undefined ? undefined : new AbortController()
+  const timer = deadline ? setTimeout(() => deadline.abort(), timeoutMs) : undefined
+  const signal = deadline ? (init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal) : init.signal
   try {
-    return await fetch(input, init)
+    return await fetch(input, { ...init, signal })
   } catch (error) {
-    if (isAbortError(error) || init.signal?.aborted) throw new DOMException('请求已取消', 'AbortError')
+    if (init.signal?.aborted) throw new DOMException('请求已取消', 'AbortError')
+    if (deadline?.signal.aborted) throw new ApiError(REQUEST_TIMEOUT_MESSAGE, 504, 'REQUEST_TIMEOUT')
+    if (isAbortError(error)) throw new DOMException('请求已取消', 'AbortError')
     throw new ApiError('网络连接失败，请检查网络后重试', undefined, 'NETWORK_ERROR')
+  } finally {
+    clearTimeout(timer)
   }
 }
 
 export async function apiError(response: Response, fallback: string): Promise<ApiError> {
+  if ([408, 504].includes(response.status)) return new ApiError(REQUEST_TIMEOUT_MESSAGE, response.status, 'REQUEST_TIMEOUT')
   const payload = await response.json().catch(() => null)
   const candidates: unknown[] = [payload?.error?.user_message, payload?.error?.message, payload?.user_message, payload?.detail]
   const message = candidates.find(value => typeof value === 'string' && value.trim()) as string | undefined
@@ -38,6 +48,8 @@ export async function apiError(response: Response, fallback: string): Promise<Ap
     405: '不支持此操作',
     422: '提交内容不正确，请检查后重试',
     429: '请求过于频繁，请稍后重试',
+    502: '服务暂时不可用，请稍后重试',
+    503: '服务暂时不可用，请稍后重试',
   }
   // Framework defaults and structured validation arrays are not useful UI text.
   const readable = message && !['Not Found', 'Method Not Allowed', 'Unauthorized', 'Forbidden', 'Internal Server Error'].includes(message)

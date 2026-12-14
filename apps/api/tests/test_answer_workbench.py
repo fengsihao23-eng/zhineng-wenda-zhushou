@@ -89,6 +89,27 @@ async def draft(client, state, key='prompt:高中', reason='核对回答来源')
     return await post(client, '/admin/scopes/'+key+'/draft', {'expected': bucket['etag'], 'draft': {**live, 'reason': reason}})
 
 
+async def test_admin_catalog_combines_grants_and_reads_revocation(client, test_db, actors, setup):
+    state = setup['state']
+    exam = setup['exam']
+    scope = {person['id']: person['scope'] for person in state['accounts']}
+    for role, kind in [('teacher', 'score:classSubject'), ('student', 'student')]:
+        rows = scope[str(actors[role].id)]
+        assert len(rows) == 1
+        assert rows[0]['id'] == exam['id']
+        assert rows[0]['grades'] == ['高中一年级']
+        assert rows[0]['subjects'] == [{'k': exam['subjects'][0]['subject_id'], 'n': '数学'}]
+        assert rows[0]['types'] == [kind]
+
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'teacher'))
+    await test_db.commit()
+    result = await client.get(ROOT+'/admin/state')
+    assert result.status_code == 200
+    new_scope = {person['id']: person['scope'] for person in result.json()['accounts']}
+    assert new_scope[str(actors['teacher'].id)] == []
+    assert new_scope[str(actors['student'].id)] == scope[str(actors['student'].id)]
+
+
 @pytest.mark.asyncio
 async def test_joint_publish_review_restore_and_idempotent_retry(client, test_db, actors, setup):
     state = setup['state']; bucket = await draft(client, state); d = bucket['draft']

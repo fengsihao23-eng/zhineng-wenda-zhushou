@@ -5,6 +5,7 @@ import axios from 'axios'
 import api from '../../services/axios'
 import { getAuthSignal, getAuthScope, getRefreshToken, getToken, getUserInfo, setAuthSession, clearAuth } from '../../utils/auth'
 import { getCurrentUserApi, loginApi, logoutApi } from '../../services/auth'
+import { REQUEST_TIMEOUT_MESSAGE } from '../../services/http'
 import { AppShell } from '../../layouts/AppShell'
 import AnswerText from '../../components/AnswerText'
 import appTheme from '../../index.css?inline'
@@ -55,7 +56,7 @@ export function AnswerWorkbenchPage({ mode = 'web' }: { mode?: 'admin' | 'mini' 
           if (!path.startsWith('/') || path.includes('..') || path.includes('\\') || path.startsWith('//') || !/^\/(admin\/|mini\/|tickets(?:\/|\?|$)|sources\/|reports\/)/.test(path)) throw new Error('不支持的请求')
           const response = await api.request({ url: '/answer-workbench' + path, method, data: body,
             headers: requestKey ? { 'Idempotency-Key': requestKey } : undefined,
-            responseType: binary ? 'arraybuffer' : 'json', timeout: 55000, signal })
+            responseType: binary ? 'arraybuffer' : 'json', timeout: method === 'GET' ? 25_000 : 55_000, signal })
           if (getAuthScope() !== scope) throw new Error('登录身份已变化，请重新打开页面')
           value = response.data
         }
@@ -71,7 +72,9 @@ export function AnswerWorkbenchPage({ mode = 'web' }: { mode?: 'admin' | 'mini' 
           navigate('/change-password', { replace: true })
           return
         }
-        const message = payload?.error?.user_message || payload?.error?.message || payload?.detail || (error instanceof Error ? error.message : '请求失败，请重试')
+        const timedOut = status === 504 || (axios.isAxiosError(error) && ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || ''))
+        const message = timedOut ? REQUEST_TIMEOUT_MESSAGE
+          : payload?.error?.user_message || payload?.error?.message || payload?.detail || (error instanceof Error ? error.message : '请求失败，请重试')
         target?.postMessage({ type: 'answer-result', id, error: { message: typeof message === 'string' ? message : '提交内容不正确，请检查后重试', status, code, details: payload?.error?.details } }, location.origin)
       }
     }

@@ -40,8 +40,9 @@ def excel(content, filename, checksum=None):
 
 
 @router.get("/options")
-async def options(academic_year: str | None = Query(None, max_length=20), actor=Depends(exam_read_role), db: AsyncSession = Depends(get_db)):
-    return await service.options(db, actor, academic_year)
+async def options(academic_year: str | None = Query(None, max_length=20), include_students: bool = True,
+                  actor=Depends(exam_read_role), db: AsyncSession = Depends(get_db)):
+    return await service.options(db, actor, academic_year, include_students)
 
 
 @router.get("/teachers")
@@ -64,8 +65,8 @@ async def operations(exam_id: UUID | None = None, category: Literal["", "exam", 
 async def listing(search: str = Query("", max_length=200), academic_year: str = Query("", max_length=20),
                   state: Literal["", "none", "part", "open"] = "", grade: str = Query("", max_length=100),
                   subject: str = Query("", max_length=100), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-                  actor=Depends(exam_read_role), db: AsyncSession = Depends(get_db)):
-    return await label_school_rows(db, actor, await service.listing(db, actor, search, academic_year, state, grade, subject, page, page_size))
+                  summary: bool = False, actor=Depends(exam_read_role), db: AsyncSession = Depends(get_db)):
+    return await label_school_rows(db, actor, await service.listing(db, actor, search, academic_year, state, grade, subject, page, page_size, summary))
 
 
 @router.post("/preview")

@@ -31,10 +31,11 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   if (!headers.has('Content-Type') && init.body) headers.set('Content-Type', 'application/json')
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  const readTimeout = ['GET', 'HEAD'].includes((init.method || 'GET').toUpperCase()) ? 25_000 : undefined
 
   const request = async () => {
     if (signal.aborted || scope !== getAuthScope()) throw new DOMException('请求已取消', 'AbortError')
-    const response = await safeFetch(`${API_BASE_URL}${path}`, { ...init, signal, headers, credentials: 'include' })
+    const response = await safeFetch(`${API_BASE_URL}${path}`, { ...init, signal, headers, credentials: 'include' }, readTimeout)
     if (signal.aborted || scope !== getAuthScope()) throw new DOMException('请求已取消', 'AbortError')
     return response
   }

@@ -100,6 +100,28 @@ async def permission(client, exam, kind, body):
     return await post(client, f"/{exam['id']}/permissions/{kind}", {**payload, "preview_hash": checksum})
 
 
+async def test_exam_summary_paginates_and_preserves_filters(client, exam_people):
+    exam = await create(client, exam_people)
+    exam, _, _ = await import_score(client, exam)
+    await create(client, exam_people, subjects=1)
+    filters = {'summary': True, 'subject': '语文', 'grade': '高中一年级', 'state': 'none', 'page_size': 1}
+    response = await client.get(ROOT, params=filters)
+    assert response.status_code == 200
+    page = response.json()
+    assert page['total'] == 1 and len(page['items']) == 1
+    row = page['items'][0]
+    assert row['id'] == exam['id'] and row['participant_count'] == exam['participant_count']
+    assert row['score_file_count'] == 1 and row['subject_count'] == 2
+    assert row['teacher_permission_count'] == row['student_permission_count'] == 0
+    assert not ({'snapshots', 'teacher_permissions', 'student_permissions'} & row.keys())
+    assert (await client.get(ROOT, params={**filters, 'page': 2})).json()['items'] == []
+    full = (await client.get(ROOT, params={**filters, 'summary': False})).json()['items'][0]
+    assert full['snapshots'] == exam['snapshots']
+    options = (await client.get(ROOT+'/options')).json()
+    summary = (await client.get(ROOT+'/options', params={'include_students': False})).json()
+    assert options['students'] and summary == {**options, 'students': []}
+
+
 @pytest.mark.asyncio
 async def test_create_preview_cancel_dedup_same_name_and_idempotency(client, test_db, actors, exam_people):
     body = draft(exam_people)

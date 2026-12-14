@@ -5,6 +5,7 @@ import { getRefreshToken } from '../utils/auth';
  */
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
+const AUTH_TIMEOUT_MS = 15_000;
 
 export interface LoginRequest {
   username: string;
@@ -76,7 +77,7 @@ export const loginApi = async (data: LoginRequest): Promise<LoginResponse> => {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(data),
-  });
+  }, AUTH_TIMEOUT_MS);
 
   if (response.status === 409) {
     const payload = await response.clone().json().catch(() => null);
@@ -103,7 +104,7 @@ export const refreshTokenApi = async (refreshToken: string, signal?: AbortSignal
     },
     body: JSON.stringify({ refresh_token: refreshToken }),
     signal,
-  });
+  }, AUTH_TIMEOUT_MS);
 
   if (!response.ok) {
     throw await apiError(response, '登录已过期，请重新登录');
@@ -122,10 +123,10 @@ export const getCurrentUserApi = async (token: string): Promise<UserInfoResponse
     headers: {
       'Authorization': `Bearer ${token}`,
     },
-  });
+  }, AUTH_TIMEOUT_MS);
 
   if (!response.ok) {
-    throw await apiError(response, '获取用户信息失败');
+    throw await apiError(response, '身份核验暂时无法完成，请重试');
   }
 
   return response.json();

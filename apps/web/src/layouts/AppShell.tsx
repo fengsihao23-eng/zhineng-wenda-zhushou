@@ -110,7 +110,7 @@ export function AppShell({ children, title, eyebrow, bleed = false }: { children
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState<Error | null>(null)
 
-  const serviceLabel = serviceState === 'ready' ? '服务正常' : serviceState === 'model_pending' ? '模型待配置' : serviceState === 'unavailable' ? '服务连接异常' : '正在连接'
+  const serviceLabel = serviceState === 'ready' ? 'API 健康检查通过' : serviceState === 'model_pending' ? '模型待配置' : serviceState === 'unavailable' ? '服务连接异常' : '正在连接'
 
   const logout = async () => {
     if (loggingOut) return

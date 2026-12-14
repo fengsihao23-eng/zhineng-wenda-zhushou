@@ -7,7 +7,8 @@ export function createQueryClient() {
     defaultOptions: {
       queries: {
         refetchOnWindowFocus: false,
-        retry: (count, error) => !isAbortError(error) && !(error instanceof ApiError && error.status && error.status < 500) && count < 1,
+        retry: (count, error) => !isAbortError(error) && !(error instanceof ApiError &&
+          (error.code === 'REQUEST_TIMEOUT' || (error.status && error.status < 500))) && count < 1,
         staleTime: 30_000,
       },
       mutations: { retry: false },
