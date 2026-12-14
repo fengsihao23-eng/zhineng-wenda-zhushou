@@ -15,3 +15,13 @@
 .auth-option > view { min-width: 0; overflow-wrap: anywhere; }
 .conversation-heading { flex: none; padding: 4rpx 30rpx; border-bottom: 2rpx solid #e1e9e2; }
 .conversation-heading .quiet { color: #477758; }
+.ai-notice {
+  flex: none;
+  background: #eaf3ec;
+  color: #466b53;
+  font-size: 22rpx;
+  font-weight: 500;
+  line-height: 1.7;
+  padding: 14rpx 30rpx;
+  border-bottom: 2rpx solid #d9e7dd;
+}

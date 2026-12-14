@@ -9,6 +9,7 @@
       <button id="newChat" class="quiet" bindtap="newChat" disabled="{{busy}}">新对话</button>
     </view>
   </view>
+  <view wx:if="{{view === 'chat' && identity}}" class="ai-notice">内容由人工智能生成，仅供参考，请以学校正式数据为准</view>
   <scroll-view class="screen" scroll-y scroll-into-view="{{scrollTo}}" enable-back-to-top>
     <view wx:if="{{view === 'login'}}" class="content login auth-flow">
       <text class="pill">平台账号登录</text>
@@ -117,14 +118,14 @@
     </view>
 
     <view wx:elif="{{view === 'chat'}}">
-      <block wx:if="{{!messages.length}}">
+      <block wx:if="{{!messages.length && !(busy && chatDraft)}}">
         <view class="home-welcome"><view class="topline"><text class="school-label">{{identity.school}}</text><view class="home-avatar">{{identity.name}}</view></view><view class="hero-title">{{identity.name}}，你好。</view><view class="small greeting">今天想了解什么？</view></view>
         <view class="home-prompts"><view class="section-heading"><text class="subtitle">试着问我</text><text class="small">也可以直接输入问题</text></view><button wx:for="{{prompts}}" wx:key="*this" class="suggestion" data-question="{{item}}" bindtap="ask" disabled="{{busy}}"><text class="question-mark">✦</text><text class="suggestion-text">{{item}}</text><text class="prompt-arrow">↗</text></button><view class="small home-scope">{{identity.role === 'student' ? '只使用你本人已开放的考试与报告数据。' : '按学校为你配置的科目、类型和对象范围查询。'}}</view></view>
       </block>
       <block wx:else>
         <view class="messages">
           <view wx:for="{{messages}}" wx:key="id" wx:for-item="message" class="message {{message.role === 'user' ? 'user' : ''}}">
-            <view wx:if="{{message.role !== 'user'}}" class="assistant-label"><text class="spark">✦</text>学科助手</view>
+            <view wx:if="{{message.role !== 'user'}}" class="assistant-label"><text class="spark">✦</text>学科助手 · AI 生成</view>
             <view class="bubble"><text user-select>{{message.text}}</text>
               <view wx:if="{{message.table.length}}" class="metric-table"><view class="metric-row metric-head"><text>科目</text><text>分数 / 满分</text><text>范围</text></view><view wx:for="{{message.table}}" wx:key="subject" wx:for-item="row" class="metric-row"><text>{{row.subject}}</text><text>{{row.score}} / {{row.max}}</text><text>{{row.count > 1 ? row.count + '人平均' : '本人'}}</text></view></view>
               <view wx:for="{{message.table}}" wx:key="subject" wx:for-item="row" class="chart"><text class="chart-subject">{{row.subject}}</text><view class="chart-track"><view class="chart-fill" style="width:{{row.percent}}%;"></view></view><text>{{row.score}}</text></view>
@@ -132,7 +133,7 @@
             </view>
             <view wx:if="{{message.role !== 'user'}}" class="message-options"><button wx:for="{{message.choices}}" wx:key="*this" class="choice-chip" data-question="{{item}}" bindtap="ask" disabled="{{busy}}">{{item}}</button><view wx:if="{{!message.restricted}}" class="answer-feedback"><text>{{message.fallback ? '还没有解决？' : '觉得回答有误？'}}</text><button class="feedback-link" data-message="{{message.id}}" data-feedback="{{!message.fallback}}" bindtap="composeTicket" disabled="{{busy}}">{{message.fallback ? '提交人工留言' : '留言请人工核查 ↗'}}</button></view><text class="small">{{message.time}}</text></view>
           </view>
-          <view wx:if="{{busy}}" class="thinking">✦ 正在核对资料并生成回答，请勿重复提交…</view>
+          <view wx:if="{{busy && chatDraft}}" class="thinking">✦ 正在核对资料并由 AI 生成回答，请勿重复提交…</view>
           <view id="conversation-end" class="conversation-end"></view>
         </view>
       </block>
