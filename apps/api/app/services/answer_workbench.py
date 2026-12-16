@@ -20,7 +20,7 @@ from app.db.models import (User, Role, UserRole, Student, School, TeacherProfile
                            StudentSubjectScore, ManagedReport, ReportFile)
 from app.db.models.answer_workbench import AnswerScope, AnswerTrial, AnswerSession, AnswerTicket, AnswerOperation
 from app.services.education_common import claim, digest
-from app.services.report_management import access_decision, grants as report_grants, current_file, render_pdf
+from app.services.report_management import TYPES as REPORT_TYPES, access_decision, grants as report_grants, current_file, render_pdf
 from app.ai.gateway import get_model_gateway
 from app.services import answer_capacity
 
@@ -42,6 +42,8 @@ EXAM_SCOPE_QUERY = (r'(?:请问[,，]?\s*)?(?:(?:我的账号|本账号|当前�
                     r'(?:现在|目前)?\s*(?:可以|能够|能|可)?\s*(?:查询到?|查看|查到|看到|查|看)\s*'
                     r'(?:哪些|什么|哪几场|哪几次|哪几门)\s*(?:考试(?:的?(?:数据|科目|成绩|报告))?|科目)'
                     r'(?:呢|吗)?[?!.。\s]*')
+REPORT_LIST_QUERY = (r'(?:请帮我|请|帮我|我想)?\s*(?:查看|列出|查询)\s*'
+                     r'(?:已授权的|已开放的|我可以查看的)(?:学情)?诊断报告[?!.。\s]*')
 SUBJECT_QUERY = r'语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
 DIAGNOSIS_QUERY = (r'(?:哪些|什么)(?:方面|地方)?(?:有)?问题|有什么不足|哪里(?:有问题|薄弱|没掌握|失分)|'
                    r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板')
@@ -318,17 +320,18 @@ async def permitted_exam_metadata(db, actor, info):
     subjects = {str(s.id): s.name for s in (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()}
     exams = {e.id: (e, c) for e, c in (await db.execute(select(Exam, ExamAdministration)
         .join(ExamAdministration, ExamAdministration.id == Exam.id).where(Exam.school_id == actor.school_id,
-            Exam.id.in_({g.exam_id for g in grants})))).all()}
+            Exam.id.in_({g.exam_id for g in grants}))
+        .order_by(Exam.start_date.desc().nullslast(), Exam.created_at.desc(), Exam.id))).all()}
     return exam_metadata(grants, subjects, exams)
 
 
 def exam_metadata(grants, subjects, exams):
+    by_exam = defaultdict(list)
+    for grant in grants:
+        by_exam[grant.exam_id].append(grant)
     rows = []
-    for eid in dict.fromkeys(g.exam_id for g in grants):
-        if eid not in exams:
-            continue
-        exam, config = exams[eid]
-        subset = [g for g in grants if g.exam_id == eid]
+    for eid, (exam, config) in exams.items():
+        subset = by_exam[eid]
         student_ids = {str(g.student_id) for g in subset}
         rows.append({'id': str(eid), 'name': exam.name, 'code': exam.external_exam_id, 'date': str(exam.start_date or ''),
             'grades': list(dict.fromkeys(v.get('grade', '') for k, v in config.configuration.get('snapshots', {}).items()
@@ -845,8 +848,10 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     question_text = unicodedata.normalize('NFKC', question)
     metadata = await permitted_exam_metadata(db, actor, info)
     generic_exam_scope = bool(re.fullmatch(EXAM_SCOPE_QUERY, question_text.strip()))
+    report_list_question = bool(re.fullmatch(REPORT_LIST_QUERY, question_text.strip()))
+    full_scope = generic_exam_scope or report_list_question
     # In a general scope question, "考试" refers to the category even if an exam has that exact name.
-    explicit, query = ([], question_text) if generic_exam_scope else explicit_exams(question_text, metadata)
+    explicit, query = ([], question_text) if full_scope else explicit_exams(question_text, metadata)
     requested_report_topic = report_query_topic(query, bool(explicit or context))
     scope_question = info['role'] == 'teacher' and re.search(
         r'(?:查看|查到|查询|看到|看见|看|查|开放|授权).{0,8}(?:哪些|哪几位|哪位)(?:同学|学生)', query)
@@ -860,7 +865,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     if info['role'] == 'student' and re.search('其他同学|别的同学|所有同学|别人的|全班|全校|全年级', query):
         return refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。')
     greeting = bool(re.fullmatch(r'(你好|您好|hi|hello)[！!。\s]*', question_text.strip(), re.I))
-    if not generic_exam_scope and (re.search(EXAM_CODE, query, re.I)
+    if not full_scope and (re.search(EXAM_CODE, query, re.I)
             or (not explicit and await names_unavailable_exam(db, actor, question_text, metadata))):
         return refusal('当前没有已开放且匹配的考试数据，请核对考试名称、ID或联系学校确认查询权限。')
     if scope_question:
@@ -868,10 +873,10 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             return boundary_answer(limits, '该主题当前未开放回答')
         relevant = explicit or metadata
         if not explicit and re.search(THIS_EXAM + '|最近|最新', query):
-            relevant = sorted(metadata, key=lambda e: (e['date'], e['id']), reverse=True)[:1]
+            relevant = metadata[:1]
         return await teacher_student_scope(db, actor, info, relevant, query, limits)
     selected = explicit or [e for e in metadata if any(k in query and k in e['name'] for k in ['期中', '期末', '月考'])]
-    if exam_scope_question:
+    if exam_scope_question or report_list_question:
         selected = explicit or metadata
     prior_query = ''
     inherited = False
@@ -885,7 +890,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         if len(metadata) == 1:
             selected = metadata
         elif re.search('最近|最新|' + THIS_EXAM, query) and metadata:
-            selected = sorted(metadata, key=lambda e: (e['date'], e['id']), reverse=True)[:1]
+            selected = metadata[:1]
         elif not greeting and metadata:
             return refusal('请说明要了解哪次考试：'+ '、'.join(e['name'] for e in metadata)+ '。', fallback=False,
                 choices=['查看'+e['name']+'成绩' for e in metadata[:4]])
@@ -895,7 +900,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
                            sum(k in q for k in ['期中', '期末', '月考']) > 1)
     if inherited and context.get('comparison'):
         explicit_comparison = True
-    if len(selected) > 1 and not (explicit_comparison or exam_scope_question):
+    if len(selected) > 1 and not (explicit_comparison or exam_scope_question or report_list_question):
         return refusal('匹配到多场考试，请补充具体考试名称或说明需要对比哪些考试。', fallback=False,
             choices=['查看'+e['name']+'成绩' for e in selected[:4]])
     stages = [config['testStage']] if config.get('testStage') else list(dict.fromkeys(stage_for(g) for e in selected for g in e['grades'] if target_match({'grade': g}, re.sub(r'\d+\s*班', '', q)))) or info['stages'] or ['高中']
@@ -909,11 +914,12 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     if greeting:
         return {**refusal('你好，可以直接描述你想了解的考试成绩、学情诊断或作文报告。', fallback=False), **annotations}
     if exam_scope_question:
-        exams = sorted(selected, key=lambda e: (e['date'], e['id']), reverse=True)
-        lines = [e['name']+'（'+'、'.join(s['n'] for s in e['subjects'])+'）' for e in exams]
+        lines = [e['name']+'（'+'、'.join(s['n'] for s in e['subjects'])+'）' for e in selected]
         message = ('当前已开放的考试和科目\n' + '\n'.join(lines) + '\n具体成绩和报告以你的查询权限为准。'
                    if lines else '当前账号暂无已开放的考试数据。')
         return {**refusal(message, fallback=False), **annotations}
+    if report_list_question:
+        return {**await list_diagnoses(db, actor, info, selected), **annotations}
     if not selected:
         return {**refusal('当前没有已开放且匹配的考试数据，无法读取相关数据。请补充考试名称或联系学校核对开放设置。'), **annotations}
     all_subjects = (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()
@@ -1487,9 +1493,9 @@ async def tickets_list(db, actor, management=False):
     return [await ticket_view(db, actor, r, management) for r in (await db.scalars(q)).all()]
 
 
-async def report_list(db, actor, info=None):
+async def report_list(db, actor, info=None, *, exam_ids=None):
     info = info or await person(db, actor)
-    rows = await authorized_report_rows(db, actor, info)
+    rows = await authorized_report_rows(db, actor, info, exam_ids)
     files = {}
     for offset in range(0, len(rows), 500):
         page = rows[offset:offset+500]
@@ -1510,6 +1516,29 @@ async def report_list(db, actor, info=None):
             'class': attr.get('class_number', ''), 'fileName': file.filename, 'fileSize': file.file_size,
             'pages': file.page_count, 'version': r.version, 'reportCode': r.report_code, 'createdAt': str(r.created_at)})
     return result
+
+
+async def list_diagnoses(db, actor, info, exams):
+    exam_names = {exam['id']: exam['name'] for exam in exams}
+    reports = [r for r in await report_list(db, actor, info, exam_ids={identifier(eid) for eid in exam_names})
+               if r['category'] == 'diagnostic']
+    if not reports:
+        return refusal('当前账号暂无可查看的诊断报告。学校开放报告后，可在「学习工具 → 报告中心」查看。', fallback=False)
+    listed = reports[:12]
+    types_by_exam = defaultdict(lambda: defaultdict(int))
+    refs = []
+    for row in listed:
+        types_by_exam[row['examId']][row['type']] += 1
+        refs.append({'kind': 'report', 'examId': row['examId'], 'reportId': row['id'],
+                     'version': row['version'], 'label': row['reportCode']})
+    current = await person(db, actor, identifier(info['userId']), True)
+    if not await sources_allowed(db, actor, current, refs):
+        return refusal('权限或来源已变化，请重新查询。')
+    heading = f'以下是你可查看的 {len(listed)} 份诊断报告'
+    lines = [f'「{exam_names[eid]}」' + '、'.join(f'{REPORT_TYPES[kind]} {count} 份' for kind, count in types.items())
+             for eid, types in types_by_exam.items()]
+    hint = '展开下方「数据来源」可打开报告。完整清单在「学习工具 → 报告中心」。'
+    return {**refusal('\n'.join([heading, *lines, hint]), fallback=False), 'sources': refs}
 
 
 async def report_access(db, actor, rid, version, page=None, download=False, info=None):

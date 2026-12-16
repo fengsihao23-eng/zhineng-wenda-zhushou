@@ -194,6 +194,79 @@ async def test_exam_scope_suggestion_lists_only_currently_authorized_exams(clien
     assert answer['restrictionReason'] == '该主题当前未开放回答' and not answer['sources']
 
 
+async def test_report_list_suggestion_opens_only_currently_visible_reports(client, test_db, actors, setup, monkeypatch):
+    exam = setup['exam']
+    other = await create(client, setup['people'])
+    await test_db.commit()
+    second_exam = await test_db.get(Exam, UUID(other['id']))
+    second_exam.name = '另一次诊断考试'
+    await test_db.commit()
+    first_row = await report_row(client, exam)
+    hidden_row = await report_row(client, exam, student_index=1)
+    personal, hidden = (await save_report(client, exam, [first_row, hidden_row]))['reports']
+    cls_row = await report_row(client, other, report_type='classSubject')
+    class_report = (await save_report(client, other, [cls_row]))['reports'][0]
+    permission_rows = [(personal, 'diagnosis:student'), (class_report, 'diagnosis:classSubject')]
+    for report, content_type in permission_rows:
+        for sid, students in report['coverage'].items():
+            for student_id in students:
+                test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=UUID(report['exam_id']),
+                    recipient_kind='teacher', recipient_id=actors['teacher'].id, student_id=UUID(student_id),
+                    subject_id=UUID(sid), content_type=content_type))
+    await test_db.commit()
+
+    def unexpected_call():
+        raise AssertionError('available reports should be listed without a model call')
+
+    monkeypatch.setattr(service, 'get_model_gateway', unexpected_call)
+    question = {'question':'查看已授权的学情诊断报告'}
+    switch(actors, test_db, 'teacher')
+    session = await post(client, '/mini/ask', question)
+    answer = session['messages'][-1]
+    assert not answer['fallback'] and not answer.get('restrictionHit')
+    assert '个人学情诊断 1 份' in answer['text'] and '班级单科诊断 1 份' in answer['text']
+    assert len(answer['sources']) == 2
+    assert {ref['reportId'] for ref in answer['sources']} == {personal['id'], class_report['id']}
+    results = await post(client, '/sources/inspect', {'sources':answer['sources']})
+    assert all(item['allowed'] for item in results)
+    assert hidden['id'] not in {ref['reportId'] for ref in answer['sources']}
+
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.content_type == 'diagnosis:classSubject'))
+    await test_db.commit()
+    state = (await client.get(ROOT+'/mini/state')).json()
+    old = next(row for row in state['sessions'] if row['id'] == session['id'])
+    assert old['messages'][-1]['restricted'] and not old['messages'][-1]['sources']
+
+    switch(actors, test_db, 'student')
+    own = (await post(client, '/mini/ask', question))['messages'][-1]
+    assert not own['fallback'] and [ref['reportId'] for ref in own['sources']] == [personal['id']]
+    assert '另一次诊断考试' not in own['text']
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'student'))
+    await test_db.commit()
+    empty = (await post(client, '/mini/ask', question))['messages'][-1]
+    assert not empty['fallback'] and not empty['sources'] and '暂无可查看' in empty['text']
+
+
+async def test_latest_exam_uses_creation_time_when_exam_dates_match(client, test_db, actors, setup):
+    exams = [setup['exam'], await create(client, setup['people'])]
+    other = exams[-1]
+    await import_score(client, other)
+    # The UUID order deliberately disagrees with creation order.
+    old, new = sorted(exams, key=lambda exam: exam['id'], reverse=True)
+    for exam, label, age in [(old, '旧的同日考试', 1), (new, '新的同日考试', 2)]:
+        row = await test_db.get(Exam, UUID(exam['id']))
+        row.name = label
+        row.created_at = datetime(2026, 10, 16, age, tzinfo=timezone.utc)
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=UUID(other['id']), recipient_kind='student',
+        recipient_id=actors['student'].id, student_id=actors['student'].id,
+        subject_id=UUID(other['subjects'][0]['subject_id']), content_type='student'))
+    await test_db.commit()
+    switch(actors, test_db, 'student')
+    answer = (await post(client, '/mini/ask', {'question':'我这次考试各科成绩怎么样？'}))['messages'][-1]
+    assert not answer['fallback']
+    assert {ref['examId'] for ref in answer['sources']} == {new['id']}
+
+
 async def test_report_summary_and_truncated_completion_keep_checked_sources(client, test_db, actors, setup, monkeypatch):
     report = await report_row(client, setup['exam'])
     report['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
