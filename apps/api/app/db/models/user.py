@@ -9,6 +9,9 @@ import uuid
 from app.db.base import Base
 
 
+WECHAT_DEMO_TEACHER = "wechat_demo_teacher"
+
+
 class User(Base):
     """用户表"""
     __tablename__ = "users"

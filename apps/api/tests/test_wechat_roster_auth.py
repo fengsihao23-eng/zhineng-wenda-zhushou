@@ -8,7 +8,8 @@ from starlette.concurrency import run_in_threadpool
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.security import get_password_hash
-from app.db.models import AuditLog, Student, StudentWorkflowTask, User, WeChatBinding
+from app.db.models import AuditLog, Role, School, Student, StudentWorkflowTask, User, UserRole, WeChatBinding
+from app.db.models.user import WECHAT_DEMO_TEACHER
 from app.main import app
 from app.services import wechat_identity
 from test_education_workbench import P, actors  # noqa: F401
@@ -132,6 +133,56 @@ async def test_wechat_binding_activation_shared_phone_and_isolated_account_selec
     denied = await wx(client, '/enter', {'session': restored['session'], 'user_id': first['id']}, 409)
     assert denied['error']['code'] == 'WECHAT_REVERIFY_REQUIRED'
     assert (await client.get(state, headers=bearer(student_session))).status_code == 401
+
+
+async def test_demo_teacher_binds_verified_phone_only_in_demo_school(client, test_db, school_accounts, wechat_provider):
+    app.dependency_overrides.pop(get_current_user)
+    teacher_user = await test_db.scalar(select(User).where(User.username == PHONE, User.account_type == "teacher"))
+    teacher_user.username = "synthetic-demo-teacher"
+    teacher_user.account_type = WECHAT_DEMO_TEACHER
+    school = await test_db.get(School, teacher_user.school_id)
+    school.source_system = "manual"
+    await test_db.commit()
+    username, user_id = teacher_user.username, str(teacher_user.id)
+    context = {"session": (await wx(client, "/session", {"code": "demo-owner/1", "privacy_version": "1"}))["session"]}
+    phone = await wx(client, "/phone", {**context, "code": "demo-owner-phone"})
+    credentials = {**context, "username": username, "password": PHONE, "role": "teacher",
+                   "phone_token": phone["phone_token"]}
+    await wx(client, "/bind", credentials, 401)
+    school.source_system = "demo"
+    await test_db.commit()
+    await wx(client, "/bind", {**credentials, "password": "incorrect"}, 401)
+    await wx(client, "/bind", {**credentials, "role": "student"}, 401)
+    pending = await wx(client, "/bind", credentials)
+    account = (await wx(client, "/activate", {**context, **pending, "new_password": NEW}))["account"]
+    assert account["id"] == user_id and account["role"] == "teacher"
+    assert account["status"] == "ready" and account["account"] == username
+
+    restored = await wx(client, "/session", {"code": "demo-owner/2", "privacy_version": "1"})
+    assert restored["accounts"][0]["status"] == "ready"
+    tokens = await wx(client, "/enter", {"session": restored["session"], "user_id": user_id})
+    assert tokens["user"]["roles"] == ["TEACHER"]
+    assert (await client.get("/api/v1/answer-workbench/mini/state", headers=bearer(tokens))).json()["identity"]["role"] == "teacher"
+    assert (await client.get("/api/v1/answer-workbench/admin/state", headers=bearer(tokens))).status_code == 403
+    assert (await client.post(AUTH+"/login", json={"username": username, "password": NEW})).status_code == 401
+
+    replacement = await wx(client, "/phone", {**context, "code": "wrong-demo-phone"})
+    mismatched = await wx(client, "/bind", {**credentials, "password": NEW,
+                                           "phone_token": replacement["phone_token"]}, 409)
+    assert mismatched["error"]["code"] == "WECHAT_TEACHER_PHONE_MISMATCH"
+    other = {"session": (await wx(client, "/session", {"code": "demo-other/1", "privacy_version": "1"}))["session"]}
+    other_phone = await wx(client, "/phone", {**other, "code": "demo-other-phone"})
+    taken = await wx(client, "/bind", {**credentials, **other, "password": NEW,
+                                     "phone_token": other_phone["phone_token"]}, 409)
+    assert taken["error"]["code"] == "WECHAT_ALREADY_BOUND"
+
+    admin_role = Role(code="SCHOOL_ADMIN", name="学校管理员")
+    test_db.add(admin_role)
+    await test_db.flush()
+    test_db.add(UserRole(user_id=teacher_user.id, school_id=school.id, role_id=admin_role.id))
+    await test_db.commit()
+    await wx(client, "/enter", {"session": restored["session"], "user_id": user_id}, 403)
+    assert (await client.post(AUTH+"/refresh", json={"refresh_token": tokens["refresh_token"]})).status_code == 401
 
 
 async def test_roster_reset_returns_issued_password_after_legacy_student_rename(client, test_db, actors, school_accounts):

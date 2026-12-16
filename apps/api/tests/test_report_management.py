@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from PIL import Image, ImageDraw
 from sqlalchemy import select, func
-from app.db.models import User, Student, StudentSubjectScore, AuditLog
+from app.db.models import User, School, Student, StudentSubjectScore, AuditLog
 from app.db.models.report_management import ManagedReport, ReportFile, ReportOperation
 from app.db.models.exam_management import ExamAdministration, ExamQueryGrant
 from app.services import report_management as service
@@ -280,6 +280,33 @@ async def test_bulk_delete_cancel_stale_and_rollback_remove_all_versions_keep_ot
     # A deleted identity may be uploaded again with a new report ID.
     again = await save(client, exam, [rows[0]])
     assert again["reports"][0]["id"] != reports[0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_demo_combined_report_keeps_all_subjects_in_its_required_scope(client, test_db, actors, exam_people):
+    exam = await create(client, exam_people)
+    config = (await client.get(ROOT + "/exams/" + exam["id"])).json()
+    row = await report_row(client, exam, "classAll")
+    subject_ids = [s["subject_id"] for s in config["subjects"]]
+    naming = Classification(category="diagnostic", report_type="classAll", subject_ids=subject_ids)
+    row.update(subject_ids=subject_ids, naming=naming.model_dump(mode="json"),
+               file=upload(service.filename_for(config["exam_code"], config, naming, row["target_key"])))
+    await post(client, "/batches/preview", {"exam_id": exam["id"], "expected_exam_revision": exam["revision"],
+                                           "reports": [row]}, 422)
+    school = await test_db.get(School, actors["school"].id)
+    school.source_system = "demo"
+    await test_db.commit()
+    saved = (await save(client, exam, [row]))["reports"][0]
+    assert set(saved["coverage"]) == set(subject_ids)
+    for index, subject in enumerate(subject_ids):
+        for student in saved["coverage"][subject]:
+            test_db.add(ExamQueryGrant(school_id=school.id, exam_id=UUID(exam["id"]), recipient_kind="teacher",
+                recipient_id=actors["teacher"].id, student_id=UUID(student), subject_id=UUID(subject),
+                content_type="diagnosis:classAll"))
+        await test_db.commit()
+        switch(actors, test_db, "teacher")
+        file = await client.get(EXAMS + f"/my-exams/{exam['id']}/reports/{saved['id']}/original?view_type=classAll")
+        assert file.status_code == (404 if index == 0 else 200)
 
 
 @pytest.mark.asyncio

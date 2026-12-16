@@ -27,7 +27,7 @@ from app.core.security import (
     verify_password,
     get_password_hash,
 )
-from app.db.models.user import Role, User, UserRole
+from app.db.models.user import WECHAT_DEMO_TEACHER, Role, User, UserRole
 from app.db.models.student import Student
 from app.api.deps import get_current_user
 
@@ -110,7 +110,8 @@ async def login(
     返回访问令牌和刷新令牌
     """
     # 查询用户
-    user_query = select(User).where(User.username == request.username.strip(), User.status != "deleted")
+    user_query = select(User).where(User.username == request.username.strip(), User.status != "deleted",
+                                    User.account_type != WECHAT_DEMO_TEACHER)
     if request.school_id is not None:
         user_query = user_query.where(User.school_id == request.school_id)
     if request.account_type is not None:
@@ -238,6 +239,8 @@ async def refresh_token(
     )
     student = student_result.scalar_one_or_none()
     wechat_role = payload.get("wechat_role")
+    if user.account_type == WECHAT_DEMO_TEACHER and (wechat_role != "teacher" or set(roles) != {"TEACHER"}):
+        raise HTTPException(status_code=401, detail="演示教师账号请通过小程序登录。")
     if wechat_role:
         if wechat_role not in ("teacher", "student") or wechat_role.upper() not in roles or (wechat_role == "student" and student is None):
             raise HTTPException(status_code=401, detail="小程序身份已不可用，请重新授权。")

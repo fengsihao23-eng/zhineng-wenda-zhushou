@@ -104,7 +104,11 @@ def classification_errors(config, row):
         errors.append("报告类别与类型不一致")
     subjects = {subject["subject_id"]: subject for subject in config["subjects"]}
     ids = list(map(str, row.subject_ids))
-    if len(ids) != 1:
+    combined = (config.get("combined_demo_reports") and row.category == "diagnostic"
+                and row.report_type in {"classAll", "gradeAll"})
+    if not ids or len(ids) != len(set(ids)):
+        errors.append("请选择有效且不重复的科目")
+    elif not combined and len(ids) != 1:
         errors.append("每批只能上传一个科目，请按科目分别上传")
     for sid in ids:
         subject = subjects.get(sid)
@@ -239,7 +243,9 @@ def report_identity(exam_id, row):
 
 async def validate_batch(db, actor, body):
     admin, exam = await exam_config(db, actor, body.exam_id, body.expected_exam_revision, lock=True)
-    config = {**admin.configuration, "school": (await db.get(School, actor.school_id)).name}
+    school = await db.get(School, actor.school_id)
+    # Keep all the subjects in a cross-subject demo report's access check.
+    config = {**admin.configuration, "school": school.name, "combined_demo_reports": school.source_system == "demo"}
     errors, checked, seen = [], [], {}
     first_subjects = sorted(map(str, body.reports[0].subject_ids))
     existing = {r.identity_hash: r.report_code for r in (await db.scalars(select(ManagedReport).where(

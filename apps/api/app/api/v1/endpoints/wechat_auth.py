@@ -18,6 +18,7 @@ from app.core.database import get_db
 from app.core.errors import ApiError
 from app.core.security import ensure_account_environment, get_password_hash, verify_password
 from app.db.models import School, Student, StudentYearClass, TeacherProfile, User, WeChatBinding
+from app.db.models.user import WECHAT_DEMO_TEACHER
 from app.services import wechat_identity as provider
 
 
@@ -85,9 +86,16 @@ def phone_key(number):
 
 
 async def profile_for(db, user, role):
-    if (user.status != "active" or user.administrator_code or user.account_type not in {role, "general"}
-            or role.upper() not in await _load_roles(db, user)):
+    demo_teacher = role == "teacher" and user.account_type == WECHAT_DEMO_TEACHER
+    if user.status != "active" or user.administrator_code or (not demo_teacher and user.account_type not in {role, "general"}):
         return None
+    roles = set(await _load_roles(db, user))
+    if role.upper() not in roles:
+        return None
+    if demo_teacher:
+        school = await db.get(School, user.school_id)
+        if roles != {"TEACHER"} or school is None or school.source_system != "demo" or school.status != "active":
+            return None
     if role == "student":
         return await db.scalar(select(Student).where(Student.school_id == user.school_id, Student.user_id == user.id,
                                                      Student.status == "active"))
@@ -103,7 +111,8 @@ def match_teacher_phone(user, key):
 def binding_current(user, binding):
     return (not user.must_change_password and user.password_version == binding.password_version
             and binding.privacy_version == provider.PRIVACY_VERSION
-            and (binding.role != "teacher" or match_teacher_phone(user, binding.phone_key)))
+            and (binding.role != "teacher" or user.account_type == WECHAT_DEMO_TEACHER
+                 or match_teacher_phone(user, binding.phone_key)))
 
 
 async def summary(db, user, binding, profile):
@@ -112,7 +121,8 @@ async def summary(db, user, binding, profile):
         StudentYearClass.school_id == user.school_id).order_by(StudentYearClass.academic_year.desc()).limit(1)) if isinstance(profile, Student) else None
     state = "unavailable" if profile is None else "ready" if binding_current(user, binding) else "reverify"
     return {"id": str(user.id), "name": user.display_name or (profile.name if isinstance(profile, Student) else "教师"),
-            "role": binding.role, "school": school.name, "account": binding.phone_mask if binding.role == "teacher" else user.username,
+            "role": binding.role, "school": school.name,
+            "account": binding.phone_mask if binding.role == "teacher" and user.account_type != WECHAT_DEMO_TEACHER else user.username,
             "grade": placement.grade if placement else "", "class_number": placement.class_number if placement else "",
             "phone_mask": binding.phone_mask, "status": state}
 
@@ -164,11 +174,16 @@ async def lock_user(db, user_id):
 
 
 async def binding_for_update(db, session, user, role, phone):
-    if role == "teacher" and not match_teacher_phone(user, phone["phone_key"]):
+    demo_teacher = role == "teacher" and user.account_type == WECHAT_DEMO_TEACHER
+    if role == "teacher" and not demo_teacher and not match_teacher_phone(user, phone["phone_key"]):
         raise ApiError(409, "WECHAT_TEACHER_PHONE_MISMATCH", "授权手机号与教师账号不一致，请使用学校登记的本人手机号。")
     binding = await db.get(WeChatBinding, (session["app"], user.id), populate_existing=True)
     if binding and (binding.wechat_key != session["sub"] or binding.school_id != user.school_id or binding.role != role):
         raise ApiError(409, "WECHAT_ALREADY_BOUND", "该学校账号已绑定其他微信或身份，请联系学校管理员核对。")
+    # Demo teachers are issued a username instead of a pre-enrolled number.
+    # Record the first verified phone and check it again on every rebind.
+    if demo_teacher and binding and not compare_digest(binding.phone_key, phone["phone_key"]):
+        raise ApiError(409, "WECHAT_TEACHER_PHONE_MISMATCH", "请使用首次绑定此演示账号时验证的手机号。")
     return binding
 
 
@@ -190,8 +205,11 @@ async def save_binding(db, session, user, profile, role, phone, binding):
 async def bind(body: BindAccount, db: AsyncSession = Depends(get_db)):
     session = read("session", body.session)
     phone = read("phone", body.phone_token, session)
+    account_types = [body.role, "general"]
+    if body.role == "teacher":
+        account_types.append(WECHAT_DEMO_TEACHER)
     query = select(User).where(User.username == body.username.strip(), User.status == "active",
-                               User.account_type.in_([body.role, "general"]))
+                               User.account_type.in_(account_types))
     if body.identity_id:
         query = query.where(User.id == body.identity_id)
     matches = []
@@ -201,7 +219,8 @@ async def bind(body: BindAccount, db: AsyncSession = Depends(get_db)):
             matches.append(user)
     if not matches:
         raise ApiError(401, "WECHAT_SCHOOL_CREDENTIALS_INVALID", "账号、密码或所选身份不正确，或账号当前不可用。")
-    if body.role == "teacher" and not match_teacher_phone(matches[0], phone["phone_key"]):
+    if (body.role == "teacher" and matches[0].account_type != WECHAT_DEMO_TEACHER
+            and not match_teacher_phone(matches[0], phone["phone_key"])):
         raise ApiError(409, "WECHAT_TEACHER_PHONE_MISMATCH", "授权手机号与教师账号不一致，请使用学校登记的本人手机号。")
     if len(matches) > 1:
         identities = [{"id": str(u.id), "name": u.display_name, "school": (await db.get(School, u.school_id)).name} for u in matches]
