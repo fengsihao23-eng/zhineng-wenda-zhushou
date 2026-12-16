@@ -13,11 +13,11 @@ module.exports = {
   methods: {
     startPrivacy() { this.authView('privacy'); },
     openPrivacyContract() {
-      wxCall('openPrivacyContract').catch(() => this.toast('暂时无法打开微信隐私保护指引。'));
+      wxCall('openPrivacyContract').catch(() => this.toast('暂时无法打开隐私保护指引。'));
     },
     agreePrivacy() {
       return this.wechatAction(async () => {
-        if (typeof wx.requirePrivacyAuthorize !== 'function') throw new Error('请升级微信后重新授权。');
+        if (typeof wx.requirePrivacyAuthorize !== 'function') throw new Error('应用版本过低，请更新后重试。');
         try { await wxCall('requirePrivacyAuthorize'); }
         catch (_) { throw new Error('尚未同意隐私保护指引，可以重新选择。'); }
         this.authView('wechat');
@@ -26,8 +26,8 @@ module.exports = {
     async wechatSession() {
       let login;
       try { login = await wxCall('login'); }
-      catch (_) { throw new Error('微信身份授权未完成，请重试。'); }
-      if (!login.code) throw new Error('微信身份授权未完成，请重试。');
+      catch (_) { throw new Error('快捷登录未完成，请重试。'); }
+      if (!login.code) throw new Error('快捷登录未完成，请重试。');
       return api.wechat('/session',{code:login.code,privacy_version:PRIVACY_VERSION});
     },
     useWechatSession(result) {
@@ -67,7 +67,7 @@ module.exports = {
       if (this.data.busy) return;
       const detail=event.detail || {};
       if (!detail.code) {
-        let notice=/deny|cancel|拒绝/i.test(detail.errMsg || '') ? '未授权手机号，可以重新授权。' : '当前小程序无法获取微信手机号，请联系学校管理员。';
+        let notice=/deny|cancel|拒绝/i.test(detail.errMsg || '') ? '未授权手机号，可以重新授权。' : '当前无法获取手机号，请联系学校管理员。';
         if (this._phoneToken) notice+='原已验证号码仍可使用。';
         this.setData({notice});
         return;

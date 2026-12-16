@@ -5,7 +5,7 @@ const wechat = require('../../utils/wechat-login');
 const ROOT = '/answer-workbench';
 const SESSION_KEY = 'subject-assistant.last-session.v1:';
 const TITLES = {login:'学科智能问答',passwordLogin:'测试账号登录',activate:'首次登录',chat:'学科智能问答',tools:'学习工具',
-  privacy:'隐私保护提示',wechat:'微信授权',bindRole:'选择绑定角色',bindPhone:'绑定手机号',bindSchool:'验证学校账号',
+  privacy:'隐私保护提示',wechat:'快捷登录',bindRole:'选择绑定角色',bindPhone:'绑定手机号',bindSchool:'验证学校账号',
   bindActivate:'首次登录',bindSuccess:'绑定成功',accounts:'账号管理',
   reports:'我的报告',history:'历史会话',tickets:'人工留言',ticket:'留言详情',
   ticketCompose:'提交人工留言',pdf:'报告预览',me:'我的',scope:'当前查询范围',audit:'查看与下载记录'};

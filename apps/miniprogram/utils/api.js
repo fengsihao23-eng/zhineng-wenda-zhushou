@@ -72,8 +72,8 @@ function networkError(cause, fallback) {
   if (/domain\s*list|legal\s*domain|合法域名|域名.*(?:校验|未配置|不允许)|https.*required|only.*https|http.*not\s*(?:allowed|supported)/i.test(reason)) {
     error.code = 'NETWORK_DOMAIN_BLOCKED';
     error.message = /^http:\/\//.test(BASE)
-      ? '微信尚未允许连接当前内测服务。请在右上角“…”打开开发调试，重新进入小程序后再试。'
-      : '微信尚未允许连接服务域名，请联系管理员核对小程序网络配置。';
+      ? '当前无法连接内测服务。请在右上角“…”打开开发调试，重新进入小程序后再试。'
+      : '无法连接服务，请联系管理员核对网络配置。';
   } else if (/timeout|timed[\s_]*out|超时/i.test(reason)) {
     error.code = 'NETWORK_TIMEOUT';
     error.message = '连接服务超时，请检查网络后重试；输入内容已保留。';

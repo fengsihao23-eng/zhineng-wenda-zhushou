@@ -16,7 +16,7 @@
       <view class="brandmark">✦</view>
       <view class="login-title">学科智能问答</view>
       <view class="small login-subtitle">使用学校发放的账号，进入你的学习空间。</view>
-      <button id="startWechat" class="btn primary block" bindtap="startPrivacy" disabled="{{!ready || busy}}">微信授权登录</button>
+      <button id="startWechat" class="btn primary block" bindtap="startPrivacy" disabled="{{!ready || busy}}">手机号快捷登录</button>
       <view class="small auth-foot">仅开放学校已发放的账号</view>
       <button wx:if="{{testPasswordLogin}}" id="testPasswordLogin" class="quiet block auth-secondary" bindtap="openTestPassword" disabled="{{busy}}">内测：使用学校账号登录</button>
     </view>
@@ -24,36 +24,36 @@
     <view wx:elif="{{view === 'privacy'}}" class="content login auth-flow">
       <view class="brandmark">✦</view><view class="title">用户隐私保护提示</view>
       <view class="card"><view class="subtitle">登录和绑定会使用哪些信息？</view>
-        <view class="auth-copy">微信身份用于识别登录；授权手机号用于绑定与核验；学校账号用于确认教师或学生身份。需要监护人协助时，请由监护人阅读后再操作。</view>
-        <button class="quiet auth-link" bindtap="openPrivacyContract">查看微信隐私保护指引 ›</button>
+        <view class="auth-copy">本平台账号用于识别登录；手机号用于绑定与核验；学校账号用于确认教师或学生身份。需要监护人协助时，请由监护人阅读后再操作。</view>
+        <button class="quiet auth-link" bindtap="openPrivacyContract">查看隐私保护指引 ›</button>
       </view>
       <button id="agreePrivacy" class="btn primary block" bindtap="agreePrivacy" disabled="{{busy}}" loading="{{busy}}">同意并继续</button>
       <button class="btn block" bindtap="back" disabled="{{busy}}">不同意</button>
     </view>
 
     <view wx:elif="{{view === 'wechat'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">授权微信身份</view>
-      <view class="small">使用当前微信登录。绑定账号时还需单独授权手机号。</view>
-      <button id="authorizeWechat" class="btn primary block" bindtap="authorizeWechat" disabled="{{busy}}" loading="{{busy}}">发起微信授权</button>
+      <view class="brandmark">✦</view><view class="title">快捷登录</view>
+      <view class="small">使用本平台账号快捷登录。绑定账号时还需单独验证手机号。</view>
+      <button id="authorizeWechat" class="btn primary block" bindtap="authorizeWechat" disabled="{{busy}}" loading="{{busy}}">确认快捷登录</button>
       <button class="btn block" bindtap="back" disabled="{{busy}}">暂不登录</button>
     </view>
 
     <view wx:elif="{{view === 'bindRole'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">选择绑定角色</view><view class="small">选择本次要绑定的账号类型。</view>
+      <view class="brandmark">✦</view><view class="title">选择绑定角色</view><view class="small">选择本次要绑定的账号类型。</view>
       <button class="auth-option" data-role="teacher" bindtap="chooseRole" disabled="{{busy}}"><view><view class="subtitle">教师</view><view class="small">绑定本人在学校登记的教师账号</view></view><text>›</text></button>
       <button class="auth-option" data-role="student" bindtap="chooseRole" disabled="{{busy}}"><view><view class="subtitle">学生</view><view class="small">学生本人或家长使用对应的学生账号</view></view><text>›</text></button>
       <view class="small auth-foot">教师兼家长可分别绑定教师和学生账号；有多个孩子时可逐个添加。</view>
     </view>
 
     <view wx:elif="{{view === 'bindPhone'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">绑定手机号</view>
+      <view class="brandmark">✦</view><view class="title">绑定手机号</view>
       <view class="small">{{bindRole === 'teacher' ? '请授权学校登记的本人手机号，应与教师账号一致。' : '手机号用于绑定。学生本人或家长还需验证对应的学生账号。'}}</view>
       <button wx:for="{{verifiedPhones}}" wx:key="user_id" class="btn block" data-id="{{item.user_id}}" bindtap="reusePhone" disabled="{{busy}}">使用已验证手机号 {{item.mask}}</button>
-      <button id="authorizePhone" class="btn primary block" open-type="getPhoneNumber" bindgetphonenumber="getPhone" disabled="{{busy}}" loading="{{busy}}">{{verifiedPhones.length ? '授权其他微信手机号' : '授权微信手机号'}}</button>
+      <button id="authorizePhone" class="btn primary block" open-type="getPhoneNumber" bindgetphonenumber="getPhone" disabled="{{busy}}" loading="{{busy}}">{{verifiedPhones.length ? '使用其他手机号' : '手机号快捷登录'}}</button>
     </view>
 
     <view wx:elif="{{view === 'bindSchool'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">验证{{bindRole === 'teacher' ? '教师' : '学生'}}账号</view><view class="small">输入学校发放的账号和密码。</view>
+      <view class="brandmark">✦</view><view class="title">验证{{bindRole === 'teacher' ? '教师' : '学生'}}账号</view><view class="small">输入学校发放的账号和密码。</view>
       <view class="card auth-linked"><view><view class="small">手机号已验证</view><view>{{phoneMask}}</view></view><button class="quiet auth-link" open-type="getPhoneNumber" bindgetphonenumber="getPhone" disabled="{{busy}}">更换授权号码</button></view>
       <view class="field"><text>{{bindRole === 'teacher' ? '教师' : '学生'}}账号</text><input id="bindAccount" data-field="account" value="{{account}}" bindinput="input" disabled="{{busy}}" placeholder="{{bindRole === 'teacher' ? '请输入登记的本人手机号' : '请输入对应的学生账号'}}" maxlength="100" confirm-type="next" /></view>
       <view class="field"><text>密码</text><input id="bindPassword" data-field="password" value="{{password}}" bindinput="input" disabled="{{busy}}" password placeholder="首次请输入学校发放的初始密码" maxlength="200" confirm-type="go" bindconfirm="bindSchoolAccount" /></view>
@@ -62,7 +62,7 @@
     </view>
 
     <view wx:elif="{{view === 'bindActivate'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">设置新密码</view>
+      <view class="brandmark">✦</view><view class="title">设置新密码</view>
       <view class="small">首次登录须修改初始密码。新密码至少8位，且不同于账号和初始密码。</view>
       <view class="field"><text>新密码</text><input id="bindNewPassword" data-field="newPassword" value="{{newPassword}}" bindinput="input" disabled="{{busy}}" password maxlength="72" placeholder="请输入新密码" /></view>
       <view class="field"><text>确认新密码</text><input id="bindRepeatPassword" data-field="repeatPassword" value="{{repeatPassword}}" bindinput="input" disabled="{{busy}}" password maxlength="72" placeholder="再次输入新密码" /></view>
@@ -70,7 +70,7 @@
     </view>
 
     <view wx:elif="{{view === 'bindSuccess' && boundAccount}}" class="content login auth-flow">
-      <view class="brandmark">✓</view><view class="title">绑定成功</view><view class="small">此账号已添加到当前微信。</view>
+      <view class="brandmark">✓</view><view class="title">绑定成功</view><view class="small">此账号已添加，可开始使用。</view>
       <view class="card auth-summary">
         <view><text class="small">账号身份</text><text>{{boundAccount.name}} · {{boundAccount.role === 'teacher' ? '教师' : '学生'}}</text></view>
         <view><text class="small">学校账号</text><text>{{boundAccount.account}}</text></view>
@@ -82,7 +82,7 @@
     </view>
 
     <view wx:elif="{{view === 'accounts'}}" class="content login auth-flow">
-      <view class="brandmark">♧</view><view class="title">选择使用的账号</view><view class="small">每次进入一个账号，只查看该账号有权访问的内容。</view>
+      <view class="brandmark">✦</view><view class="title">选择使用的账号</view><view class="small">每次进入一个账号，只查看该账号有权访问的内容。</view>
       <block wx:for="{{boundAccounts}}" wx:key="id">
         <button wx:if="{{item.status === 'reverify'}}" class="auth-option" data-id="{{item.id}}" data-role="{{item.role}}" bindtap="chooseRole" disabled="{{busy}}">
           <view><view class="subtitle">{{item.name}} <text class="pill">{{item.role === 'teacher' ? '教师' : '学生'}}</text></view><view class="small">{{item.school}} · {{item.account}}</view></view><text>重新验证 ›</text>
@@ -108,7 +108,7 @@
     </view>
 
     <view wx:elif="{{view === 'activate'}}" class="content login">
-      <view class="brandmark">♧</view><view class="title">首次登录，请先修改初始密码</view>
+      <view class="brandmark">✦</view><view class="title">首次登录，请先修改初始密码</view>
       <view class="small">新密码至少8位，且不同于账号和当前密码。</view>
       <view class="field"><text>当前密码</text><input id="oldPassword" data-field="oldPassword" value="{{oldPassword}}" bindinput="input" password maxlength="200" placeholder="请输入当前密码" /></view>
       <view class="field"><text>新密码</text><input id="newPassword" data-field="newPassword" value="{{newPassword}}" bindinput="input" password maxlength="72" placeholder="请输入新密码" /></view>
@@ -196,7 +196,7 @@
 
     <view wx:elif="{{view === 'me'}}" class="content">
       <view class="profile"><view class="avatar">{{identity.name}}</view><view><view class="title">{{identity.name}}</view><text class="pill">{{identity.title}}</text><view class="small">{{identity.grade}} {{identity.cls}}</view></view></view>
-      <view class="card"><view class="small">学校</view><view>{{identity.school}}</view><view class="small profile-account">账号 / 稳定身份ID</view><view>{{loginPhone && identity.role === 'teacher' ? loginPhone : identity.account}}</view><text class="small" user-select>{{identity.stableId}}</text><block wx:if="{{loginPhone}}"><view class="small profile-account">已绑定微信 · 手机号</view><view>{{loginPhone}}</view></block></view>
+      <view class="card"><view class="small">学校</view><view>{{identity.school}}</view><view class="small profile-account">账号 / 稳定身份ID</view><view>{{loginPhone && identity.role === 'teacher' ? loginPhone : identity.account}}</view><text class="small" user-select>{{identity.stableId}}</text><block wx:if="{{loginPhone}}"><view class="small profile-account">已绑定手机号</view><view>{{loginPhone}}</view></block></view>
       <view class="card"><button wx:if="{{loginPhone}}" class="menu-row" bindtap="openAccounts" disabled="{{busy}}"><text>账号管理</text><text>切换或添加 ›</text></button><button class="menu-row" data-view="audit" bindtap="go"><text>报告查看与下载记录</text><text>›</text></button><button class="menu-row" data-view="scope" bindtap="go"><text>我可以查询哪些数据</text><text>›</text></button></view>
       <view class="note">数据和查询权限由学校后台维护。如需更正档案、补充成绩或开通权限，请联系学校管理员。</view><button class="btn block" bindtap="logout" disabled="{{busy}}">退出登录</button>
     </view>
