@@ -156,6 +156,44 @@ async def test_teacher_scope_only_lists_individually_authorized_people(client, t
     assert hidden['restricted'] and '同名学生' not in hidden['text']
 
 
+async def test_exam_scope_suggestion_lists_only_currently_authorized_exams(client, test_db, actors, setup, monkeypatch):
+    other = await create(client, setup['people'])
+    hidden = await create(client, setup['people'])
+    allowed_exam = await test_db.get(Exam, UUID(other['id']))
+    allowed_exam.name = '另一次已开放考试'
+    hidden_exam = await test_db.get(Exam, UUID(hidden['id']))
+    hidden_exam.name = '考试'
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=allowed_exam.id, recipient_kind='teacher',
+        recipient_id=actors['teacher'].id, student_id=actors['student'].id,
+        subject_id=UUID(other['subjects'][1]['subject_id']), content_type='diagnosis:student'))
+    await test_db.commit()
+    switch(actors, test_db, 'teacher')
+
+    def unexpected_call():
+        raise AssertionError('exam availability should be read from current grants')
+
+    monkeypatch.setattr(service, 'get_model_gateway', unexpected_call)
+    for question in ('我可以查询哪些考试数据？', '我能查看哪几场考试的成绩?', '我的账号权限是什么？'):
+        answer = (await post(client, '/mini/ask', {'question': question}))['messages'][-1]
+        assert not answer['fallback'] and not answer.get('restrictionHit')
+        assert '合成考务验收（数学）' in answer['text'] and '另一次已开放考试（语文）' in answer['text']
+        assert not any(line.startswith('考试（') for line in answer['text'].splitlines())
+        assert not answer.get('choices')
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'teacher'))
+    await test_db.commit()
+    question = {'question': '我可以查询哪些考试数据？'}
+    answer = (await post(client, '/mini/ask', question))['messages'][-1]
+    assert not answer['fallback'] and '暂无已开放' in answer['text']
+
+    row = await test_db.scalar(select(AnswerScope).where(AnswerScope.school_id == actors['school'].id, AnswerScope.scope == 'limits'))
+    updated = deepcopy(row.body)
+    next(v for v in updated['versions'] if v['id'] == updated['activeId'])['topics'].remove('account')
+    row.body = updated
+    await test_db.commit()
+    answer = (await post(client, '/mini/ask', question))['messages'][-1]
+    assert answer['restrictionReason'] == '该主题当前未开放回答' and not answer['sources']
+
+
 async def test_report_summary_and_truncated_completion_keep_checked_sources(client, test_db, actors, setup, monkeypatch):
     report = await report_row(client, setup['exam'])
     report['file']['content_base64'] = base64.b64encode(text_pdf()).decode()

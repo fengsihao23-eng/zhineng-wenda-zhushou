@@ -38,6 +38,10 @@ BOUNDARY = '这个问题不在本校可回答范围内，或涉及禁止提供�
 KINDS = ['authorized', 'limited', 'unauthorized', 'missing']
 SCORE_QUERY = (r'成绩|分数|得分|多少分|考了|排名|名次|均分|平均分|总分|对比|月考|期中|期末|考试(?:怎么样|如何|怎样)|'
                r'(?:考|发挥|表现)(?:[得的]\s*)?(?:怎么(?:样)?|怎样|如何|好不好|好吗|多少)|考试表现')
+EXAM_SCOPE_QUERY = (r'(?:请问[,，]?\s*)?(?:(?:我的账号|本账号|当前账号|这个账号|我)\s*)?'
+                    r'(?:现在|目前)?\s*(?:可以|能够|能|可)?\s*(?:查询到?|查看|查到|看到|查|看)\s*'
+                    r'(?:哪些|什么|哪几场|哪几次|哪几门)\s*(?:考试(?:的?(?:数据|科目|成绩|报告))?|科目)'
+                    r'(?:呢|吗)?[?!.。\s]*')
 SUBJECT_QUERY = r'语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
 DIAGNOSIS_QUERY = (r'(?:哪些|什么)(?:方面|地方)?(?:有)?问题|有什么不足|哪里(?:有问题|薄弱|没掌握|失分)|'
                    r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板')
@@ -840,11 +844,14 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         return refusal('全校生效回答限制当前不可读取，暂不能回答。可选择人工留言核查。', configurationFailure=True)
     question_text = unicodedata.normalize('NFKC', question)
     metadata = await permitted_exam_metadata(db, actor, info)
-    explicit, query = explicit_exams(question_text, metadata)
+    generic_exam_scope = bool(re.fullmatch(EXAM_SCOPE_QUERY, question_text.strip()))
+    # In a general scope question, "考试" refers to the category even if an exam has that exact name.
+    explicit, query = ([], question_text) if generic_exam_scope else explicit_exams(question_text, metadata)
     requested_report_topic = report_query_topic(query, bool(explicit or context))
     scope_question = info['role'] == 'teacher' and re.search(
         r'(?:查看|查到|查询|看到|看见|看|查|开放|授权).{0,8}(?:哪些|哪几位|哪位)(?:同学|学生)', query)
-    explicit_topic = 'account' if scope_question else answer_topic(query, requested_report_topic)
+    exam_scope_question = generic_exam_scope or re.search(r'查询权限|账号权限', query)
+    explicit_topic = 'account' if scope_question or exam_scope_question else answer_topic(query, requested_report_topic)
     hit = restriction(question_text, limits, explicit_topic)
     if hit:
         return boundary_answer(limits, hit)
@@ -853,7 +860,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     if info['role'] == 'student' and re.search('其他同学|别的同学|所有同学|别人的|全班|全校|全年级', query):
         return refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。')
     greeting = bool(re.fullmatch(r'(你好|您好|hi|hello)[！!。\s]*', question_text.strip(), re.I))
-    if re.search(EXAM_CODE, query, re.I) or (not explicit and await names_unavailable_exam(db, actor, question_text, metadata)):
+    if not generic_exam_scope and (re.search(EXAM_CODE, query, re.I)
+            or (not explicit and await names_unavailable_exam(db, actor, question_text, metadata))):
         return refusal('当前没有已开放且匹配的考试数据，请核对考试名称、ID或联系学校确认查询权限。')
     if scope_question:
         if (re.search('成绩|分数', query) or not requested_report_topic) and 'scores' not in limits['topics']:
@@ -863,6 +871,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             relevant = sorted(metadata, key=lambda e: (e['date'], e['id']), reverse=True)[:1]
         return await teacher_student_scope(db, actor, info, relevant, query, limits)
     selected = explicit or [e for e in metadata if any(k in query and k in e['name'] for k in ['期中', '期末', '月考'])]
+    if exam_scope_question:
+        selected = explicit or metadata
     prior_query = ''
     inherited = False
     if (not selected and context and not re.search(EXAM_CHANGE, query)
@@ -885,7 +895,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
                            sum(k in q for k in ['期中', '期末', '月考']) > 1)
     if inherited and context.get('comparison'):
         explicit_comparison = True
-    if len(selected) > 1 and not explicit_comparison:
+    if len(selected) > 1 and not (explicit_comparison or exam_scope_question):
         return refusal('匹配到多场考试，请补充具体考试名称或说明需要对比哪些考试。', fallback=False,
             choices=['查看'+e['name']+'成绩' for e in selected[:4]])
     stages = [config['testStage']] if config.get('testStage') else list(dict.fromkeys(stage_for(g) for e in selected for g in e['grades'] if target_match({'grade': g}, re.sub(r'\d+\s*班', '', q)))) or info['stages'] or ['高中']
@@ -898,8 +908,12 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         'limitsVersion': {'id': limits['id'], 'number': limits.get('number'), 'revision': limits.get('revision'), 'mode': limits.get('mode', 'published')}}
     if greeting:
         return {**refusal('你好，可以直接描述你想了解的考试成绩、学情诊断或作文报告。', fallback=False), **annotations}
-    if re.search('可以查询哪些|查询权限|账号权限', question):
-        return {**refusal('当前已开放：'+('；'.join(e['name']+'（'+'、'.join(s['n'] for s in e['subjects'])+'）' for e in metadata) or '暂无已开放数据')+'。对象和报告类型仍以本人的考试开放设置为准。', fallback=False), **annotations}
+    if exam_scope_question:
+        exams = sorted(selected, key=lambda e: (e['date'], e['id']), reverse=True)
+        lines = [e['name']+'（'+'、'.join(s['n'] for s in e['subjects'])+'）' for e in exams]
+        message = ('当前已开放的考试和科目\n' + '\n'.join(lines) + '\n具体成绩和报告以你的查询权限为准。'
+                   if lines else '当前账号暂无已开放的考试数据。')
+        return {**refusal(message, fallback=False), **annotations}
     if not selected:
         return {**refusal('当前没有已开放且匹配的考试数据，无法读取相关数据。请补充考试名称或联系学校核对开放设置。'), **annotations}
     all_subjects = (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()
