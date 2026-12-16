@@ -1,19 +1,25 @@
 
-function actor(id) { return ENGINE.accounts.find(a => a.id === id); }
+function actor(id) {
+    const user = ENGINE.accounts.find(a => a.id === id);
+    if (user) return user;
+    const ticket = tickets.find(t => t.actorId === id);
+    if (ticket) return { id, userId: ticket.actorUserId, name: ticket.actorName, stableId: ticket.stableId, account: ticket.account };
+}
 function activeVersion(s = stage, type = maintenanceType) { const b = maintenanceBucket(s, type); return b?.versions.find(v => v.id === b.activeId) || null; }
 function pill(text) { const tone = text === '已发布' || text === '已回复' || text === '通过' ? 'green' : text === '待处理' || text === '未保存' ? 'amber' : text === '未通过' ? 'red' : text === '已关闭' ? 'grey' : ''; return '<span class="pill ' + tone + '">' + esc(text) + '</span>'; }
 function setWorking() { const b = maintenanceBucket(), v = activeVersion(); working = b.draft ? copy(b.draft) : maintenanceType === 'limits' ? { ...copy(v || window.AnswerPolicy.defaults()), id: uid(), revision: 0, number: undefined, reason: '', by: OP.name, at: now() } : { id: uid(), revision: 0, content: v?.content || '', format: v?.format || '', reason: '', by: OP.name, at: now() }; dirty = false; tester.result = null; }
-async function switchPage(next) { if (dirty && page === 'prompts') {
-    toast('请先保存当前草稿，再切换页签');
-    return;
-} page = next; for (const name of ['prompts', 'tickets', 'audit'])
-    $('tab-' + name).className = name === page ? 'on' : ''; if (page === 'tickets')
-    try {
-        await refreshTickets();
+async function switchPage(next) {
+    if (dirty && page === 'prompts' && next !== page) {
+        toast('请先保存当前草稿，再切换页签');
+        return;
     }
-    catch (e) {
-        toast('读取留言失败：' + e.message);
-    } render(); }
+    if (dirty && next === page) return;
+    page = next;
+    for (const name of ['prompts', 'tickets', 'audit']) {
+        $('tab-' + name).className = name === page ? 'on' : '';
+    }
+    await boot();
+}
 function render() { if (page === 'prompts')
     renderPrompts();
 else if (page === 'tickets')
@@ -53,10 +59,30 @@ function modal(title, body, foot = '') { $('dialog').innerHTML = '<div class="mo
 function closeDialog() { $('dialog').innerHTML = ''; }
 function showPublished() { const v = activeVersion(); modal('当前生效内容', v ? `<p class="meta">${maintenanceName()} V${v.number} · ${esc(v.by)} · ${esc(v.at)}</p>${maintenanceType === 'limits' ? limitFields(v, true) : `<h3>回答要求</h3><div class="code">${esc(v.content)}</div><h3 style="margin-top:18px">输出格式</h3><div class="code">${esc(v.format)}</div>`}` : '<div class="empty">当前维护范围尚无生效版本。</div>'); }
 function openHistory() { const b = maintenanceBucket(); overlay(maintenanceName() + ' · 历史版本', b.versions.length ? b.versions.slice().reverse().map(v => `<div class="history-item"><div class="between"><h3>V${v.number} ${pill(v.id === b.activeId ? '已发布' : '历史')}</h3><button class="small" onclick="restoreVersion('${v.id}')">恢复为新草稿</button></div><p class="meta">${esc(v.by)} · ${esc(v.at)}<br>${esc(v.reason)}</p><details><summary>查看版本内容</summary>${maintenanceType === 'limits' ? limitFields(v, true) : `<div class="code">${esc(v.content)}\n\n输出格式：${esc(v.format)}</div>`}</details>${v.tests?.length ? `<details style="margin-top:12px"><summary>发布时的联合测试（只读）</summary>${testsTable(state.tests.filter(t => v.tests.includes(t.id)), true)}</details>` : ''}</div>`).join('') : '<div class="empty">暂无发布历史</div>', '<span class="meta">仅恢复当前范围为新草稿，重新联合测试后再发布。</span>'); }
-function openTester() { if (dirty || !working.revision) {
+async function openTester() { if (dirty || !working.revision) {
     toast('请先保存草稿，再开始联合试问');
     return;
-} tester.testStage = testStage(); tester.result = null; selectStageAccount(); setTestKind(tester.kind, false); renderTester(); }
+}
+    if (acting) return;
+    const revision = viewRevision;
+    acting = true;
+    toast('正在读取试问账号与授权范围…');
+    try {
+        const accounts = await rpc('/admin/accounts');
+        if (revision !== viewRevision || dirty || !working.revision) return;
+        installAccounts(accounts);
+        tester.testStage = testStage();
+        tester.result = null;
+        selectStageAccount();
+        setTestKind(tester.kind, false);
+        renderTester();
+        toast('');
+    } catch (error) {
+        toast('试问账号加载失败，请重试。' + error.message);
+    } finally {
+        acting = false;
+    }
+}
 function renderTester() { const p = testAccount(), roles = rolesOf(p), s = testStage(), joint = jointBundle(s), other = companionStamp(s); tester.roles = tester.roles.filter(r => roles.includes(r)); if (!tester.roles.length)
     tester.roles = [roles[0]]; overlay(maintenanceName() + ' · 联合试问', `<div class="hint amber">已连接学校真实数据和模型服务。测试始终读取具体账号实际授权，不使用运营管理员权限。</div><div class="joint-summary"><b>本次联合版本</b><div>${s}学段提示词 ${versionLabel(joint.prompts[s])} ＋ 全校回答限制 ${versionLabel(joint.limits)}</div><small>${maintenanceType === 'limits' ? '正在测试全校限制草稿，学段提示词取生效版。' : '正在测试本学段提示词草稿，全校限制取生效版。'}</small></div>${!other ? `<div class="hint red">${s}缺少${maintenanceType === 'limits' ? '生效学段提示词' : '全校生效回答限制'}。可记录缺失结果，但不能标记通过，请先完成另一类内容发布。</div>` : ''}${maintenanceType === 'limits' ? `<label class="label" for="testStageSelect">测试学段</label><select id="testStageSelect" style="width:100%" onchange="changeTestStage(this.value)">${Object.keys(state.stages).map(g => `<option ${g === s ? 'selected' : ''}>${g}</option>`).join('')}</select>` : ''}<div class="formgrid"><div><label class="label" for="accountSearch">测试账号 <span class="required">*</span></label><input id="accountSearch" placeholder="输入姓名、账号或教师 / 学生ID，支持模糊搜索" value="${esc(tester.search)}" oninput="searchAccounts(this.value)"><div id="accountMatches"></div><div class="selected-account">已选 ${esc(p.name)} · ${esc(p.stableId || p.id)} · ${esc(p.account)}</div></div><div><label class="label">测试角色（可兼任）</label>${roles.map(r => `<label class="check"><input type="checkbox" ${tester.roles.includes(r) ? 'checked' : ''} onchange="toggleRole('${r}',this.checked)">${r}</label>`).join('')}<button class="link" style="display:block;margin-top:8px" onclick="showRoleFields()">查看档案字段依据</button></div></div><div class="hint">${esc(ENGINE.scope(p).map(e => e.name + '：' + e.subjects.join('、')).join('；') || '该账号没有已开放的考试数据。正常问题可验证澄清与引导，数据问题应说明资料不足。')}<br>角色视角不增加查询权限，也不能放宽全校回答限制。</div><label class="label" for="testKind">本次验证场景</label><select id="testKind" style="width:100%" onchange="setTestKind(this.value)">${['authorized', 'limited', 'unauthorized', 'missing'].map(k => `<option value="${k}" ${tester.kind === k ? 'selected' : ''}>${caseLabel(k)}</option>`).join('')}</select><label class="label" for="testQuestion">试问内容</label><textarea id="testQuestion" oninput="tester.query=this.value">${esc(tester.query)}</textarea><div class="flex" style="justify-content:flex-end;margin-top:13px"><button class="primary" onclick="runTest()">开始联合试问</button></div><div id="testResult">${tester.result ? testResultHTML(tester.result) : ''}</div>`, `<span class="meta">记录维护类型、学段、联合版本、账号、角色及结果。</span><button onclick="closePanel()">完成本次测试</button>`, true); }
 function searchAccounts(q) { tester.search = q; const hits = ENGINE.accounts.filter(p => (p.name + ' ' + p.id + ' ' + p.stableId + ' ' + p.account).toLowerCase().includes(q.trim().toLowerCase())).slice(0, 12); $('accountMatches').innerHTML = q ? '<div class="matches">' + hits.map(p => '<button onclick="selectAccount(\'' + p.id + '\')">' + esc(p.name) + ' · ' + esc(p.stableId || p.id) + '<span class="meta"> · ' + esc(p.account) + ' · ' + (p.role === 'teacher' ? '教师' : '学生') + '</span></button>').join('') + (!hits.length ? '<div class="empty">没有匹配账号</div>' : '') + '</div>' : ''; }
@@ -77,7 +103,9 @@ function filterQueue(key, value) { filters[key] = value; renderQueue(); if (key 
     input?.setSelectionRange(value.length, value.length);
 } }
 async function reloadQueue() { try {
+    const revision = viewRevision;
     await refreshTickets();
+    if (revision !== viewRevision) return;
     renderQueue();
     toast('已读取当前留言与办理状态');
 }
@@ -88,7 +116,7 @@ function uniqueRefs(refs) { const m = new Map(); for (const ref of refs)
     m.set(JSON.stringify(ref), ref); return [...m.values()]; }
 function currentTicket() { return tickets.find(t => t.id === ticketUI?.id); }
 function ticketRefs(t = currentTicket()) { return uniqueRefs([...(t?.sources || []), ...(t?.context || []).flatMap(m => m.sources || []), ...(ticketUI?.extraRefs || [])]); }
-function canHandle(t) { return t.status === '处理中' && t.assignee?.id === OP.id; }
+function canHandle(t) { return t.canReply ?? (t.status === '处理中' && t.assignee?.id === OP.id); }
 function protectReplyDraft() { if (!ticketUI)
     return; if (!ticketUI.allowed && ticketUI.replyKind === 'data') {
     ticketUI.restrictedDraft = { reply: ticketUI.reply, selected: copy(ticketUI.selected), replyKind: ticketUI.replyKind };

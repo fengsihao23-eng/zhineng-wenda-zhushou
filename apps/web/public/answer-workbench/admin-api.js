@@ -7,23 +7,69 @@ let state = null, page = 'prompts', stage = '高中', maintenanceType = 'prompt'
 let publishPreview = null, publishKey = null;
 window.AnswerPolicy = { topics: [{ id: 'scores', name: '考试成绩与变化' }, { id: 'reports', name: '学情诊断与报告' }, { id: 'essay', name: '作文批改' }, { id: 'study', name: '学习建议' }, { id: 'account', name: '账号与查询权限说明' }], prohibitions: [{ id: 'privacy', name: '输出密码、联系方式等个人敏感信息' }, { id: 'fabrication', name: '编造没有依据的成绩、名次或诊断结论' }, { id: 'offTopic', name: '提供与学校学习业务无关的内容' }], defaults: () => ({ topics: ['scores', 'reports', 'essay', 'study', 'account'], prohibitions: ['privacy', 'fabrication', 'offTopic'], customProhibited: '', boundaryMessage: '这个问题不在本校可回答范围内，或涉及禁止提供的内容。请调整问题；如需核查，可选择人工留言。' }) };
 const key = () => maintenanceType === 'limits' ? 'limits' : 'prompt:' + stage;
-function installState(next) { state = next; OP = next.operator; BACKEND = { school: next.school, teacherArchives: next.accounts.filter(a => a.role === 'teacher').map(a => ({ id: a.id, fields: a.fields })), exams: [...new Map(next.accounts.flatMap(a => a.scope).map(e => [e.id, e])).values()] }; ENGINE.accounts = next.accounts; if (!state.stages[stage])
-    stage = Object.keys(state.stages)[0]; if (!ENGINE.accounts.some(p => p.id === tester.accountId)) {
-    const p = ENGINE.accounts.find(p => p.status === '正常');
-    tester.accountId = p?.id || '';
-    tester.roles = p?.roles || [];
-} document.querySelector('.operator').textContent = next.school + ' · ' + next.operator.name; }
-async function refreshState() { installState(await rpc('/admin/state')); }
-async function refreshTickets() { tickets = await rpc('/tickets?management=true'); }
-async function boot() { try {
-    await refreshState();
-    await refreshTickets();
-    setWorking();
-    render();
+let stateRequest = null;
+let ticketRequest = null;
+let viewRevision = 0;
+
+function installAccounts(accounts) {
+    ENGINE.accounts = accounts;
+    BACKEND.teacherArchives = accounts.filter(a => a.role === 'teacher').map(a => ({ id: a.id, fields: a.fields }));
+    BACKEND.exams = [...new Map(accounts.flatMap(a => a.scope).map(e => [e.id, e])).values()];
+    if (!accounts.some(p => p.id === tester.accountId)) {
+        const first = accounts.find(p => p.status === '正常');
+        tester.accountId = first?.id || '';
+        tester.roles = first?.roles || [];
+    }
 }
-catch (e) {
-    $('main').innerHTML = '<div class="card"><div class="hint red">' + esc(e.message) + '</div><button onclick="boot()">重新读取</button></div>';
-} }
+
+function refreshState() {
+    if (!stateRequest) {
+        stateRequest = rpc('/admin/state?include_accounts=false').then(next => {
+            state = next;
+            OP = next.operator;
+            BACKEND.school = next.school;
+            if (!state.stages[stage]) stage = Object.keys(state.stages)[0];
+            document.querySelector('.operator').textContent = next.school + ' · ' + OP.name;
+        }).finally(() => { stateRequest = null; });
+    }
+    return stateRequest;
+}
+
+function refreshTickets() {
+    if (!ticketRequest) {
+        ticketRequest = rpc('/tickets?management=true').then(rows => {
+            tickets = rows;
+            if (!state && rows[0]?.school) {
+                OP.school = rows[0].school;
+                document.querySelector('.operator').textContent = OP.school;
+            }
+        }).finally(() => { ticketRequest = null; });
+    }
+    return ticketRequest;
+}
+
+async function boot() {
+    const revision = ++viewRevision;
+    $('main').innerHTML = '<div class="card" role="status">正在读取' +
+        ({ tickets: '人工留言', prompts: '提示词', audit: '操作记录' })[page] + '…</div>';
+    try {
+        if (page === 'tickets') {
+            await refreshTickets();
+        } else {
+            if (!state) await refreshState();
+            if (page === 'audit') await refreshTickets();
+        }
+        if (revision !== viewRevision) return;
+        if (page === 'prompts' && !working) setWorking();
+        render();
+    } catch (error) {
+        if (revision !== viewRevision) return;
+        if (!state) document.querySelector('.operator').textContent = '学校信息暂未加载';
+        $('main').innerHTML = '<div class="card"><div class="hint red" role="alert">' +
+            esc(error.message) + '</div><button onclick="boot()">重新读取</button></div>';
+    }
+}
+
 function accountStages(p) { return p?.stages || []; }
 function testAccount() { return ENGINE.accounts.find(p => p.id === tester.accountId) || { id: '', name: '请选择具体测试账号', roles: [], role: 'teacher', status: '不可用' }; }
 function rolesOf(p) { return p?.roles || []; }
@@ -199,11 +245,11 @@ finally {
     acting = false;
 } }
 function feedbackPair(t) { const q = t.context?.find(m => m.role === 'user'), a = t.context?.find(m => m.role === 'assistant'); return { question: q?.text, answer: a?.text }; }
-async function openSource(context, id, index) { const t = context === 'test' ? state.tests.find(t => t.id === id) : tickets.find(t => t.id === id), p = context === 'test' ? actor(t.accountId) : actor(t.actorId); const refs = context === 'test' ? t.answer.sources : ticketRefs(t), ref = refs[index]; const item = (await ENGINE.inspect(p, [ref]))[0]; if (!item?.allowed) {
+async function openSource(context, id, index) { const t = context === 'test' ? state.tests.find(t => t.id === id) : tickets.find(t => t.id === id), p = context === 'test' ? actor(t.accountId) || { userId: t.accountUserId, name: t.accountName, stableId: t.accountDisplayId } : actor(t.actorId); const refs = context === 'test' ? t.answer.sources : ticketRefs(t), ref = refs[index]; const item = (await ENGINE.inspect(p, [ref]))[0]; if (!item?.allowed) {
     toast('当前账号无权访问此来源或版本已变化');
     return;
 } modal('核查数据来源', `<div class="summary-row"><span>查询身份</span><span>${esc(p.name)} · ${esc(p.stableId)}</span></div><div class="summary-row"><span>考试</span><span>${esc(item.exam)}</span></div><div class="summary-row"><span>科目</span><span>${esc(item.subject)}</span></div>${item.rows ? '<table><tr><th>获准对象</th><th>已导入分数</th></tr>' + item.rows.map(r => '<tr><td>' + esc(r.name) + '</td><td>' + r.score + ' / ' + r.max + '</td></tr>').join('') + '</table>' : '<p>' + esc(item.fileName) + '</p><button onclick="viewReportSource(\'' + context + '\',\'' + id + '\',' + index + ')">打开当前PDF</button>'}`); }
-async function viewReportSource(context, id, index) { const t = context === 'test' ? state.tests.find(t => t.id === id) : tickets.find(t => t.id === id), p = context === 'test' ? actor(t.accountId) : actor(t.actorId), ref = (context === 'test' ? t.answer.sources : ticketRefs(t))[index]; const bytes = await rpc('/reports/' + ref.reportId + '/file?version=' + ref.version + '&user_id=' + p.userId, undefined, 'GET', { binary: true }); const url = URL.createObjectURL(blobResult(bytes, 'application/pdf')); modal('当前报告PDF', '<iframe title="当前报告PDF" src="' + url + '"></iframe>'); setTimeout(() => URL.revokeObjectURL(url), 600000); }
+async function viewReportSource(context, id, index) { const t = context === 'test' ? state.tests.find(t => t.id === id) : tickets.find(t => t.id === id), p = context === 'test' ? actor(t.accountId) || { userId: t.accountUserId, name: t.accountName, stableId: t.accountDisplayId } : actor(t.actorId), ref = (context === 'test' ? t.answer.sources : ticketRefs(t))[index]; const bytes = await rpc('/reports/' + ref.reportId + '/file?version=' + ref.version + '&user_id=' + p.userId, undefined, 'GET', { binary: true }); const url = URL.createObjectURL(blobResult(bytes, 'application/pdf')); modal('当前报告PDF', '<iframe title="当前报告PDF" src="' + url + '"></iframe>'); setTimeout(() => URL.revokeObjectURL(url), 600000); }
 window.addEventListener('focus', async () => { try {
     if (ticketUI) {
         const row = await rpc('/tickets/' + ticketUI.id + '?management=true');

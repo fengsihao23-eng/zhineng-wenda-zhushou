@@ -567,9 +567,11 @@ def access_decision(report, kind, recipient, granted, login_allowed=True):
 
 
 async def grants(db, actor, exam_id, kind, recipient):
-    rows = (await db.scalars(select(ExamQueryGrant).where(ExamQueryGrant.school_id == actor.school_id,
-        ExamQueryGrant.exam_id == exam_id, ExamQueryGrant.recipient_kind == kind, ExamQueryGrant.recipient_id == recipient))).all()
-    return {(str(g.student_id), str(g.subject_id), g.content_type) for g in rows}
+    grant = ExamQueryGrant
+    rows = await db.execute(select(grant.student_id, grant.subject_id, grant.content_type).where(
+        grant.school_id == actor.school_id, grant.exam_id == exam_id,
+        grant.recipient_kind == kind, grant.recipient_id == recipient))
+    return {(str(sid), str(subject), content) for sid, subject, content in rows}
 
 
 async def access_check(db, actor, exam_id, kind, recipient, login=True):

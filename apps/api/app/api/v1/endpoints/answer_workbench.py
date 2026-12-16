@@ -99,8 +99,13 @@ class Presence(Payload):
 
 
 @router.get('/admin/state')
-async def state(actor=Depends(get_current_user), db: AsyncSession=Depends(get_db)):
-    return await service.state(db, actor)
+async def state(include_accounts: bool = True, actor=Depends(get_current_user), db: AsyncSession=Depends(get_db)):
+    return await service.state(db, actor, include_accounts=include_accounts)
+
+
+@router.get('/admin/accounts')
+async def accounts(actor=Depends(get_current_user), db: AsyncSession=Depends(get_db)):
+    return await service.catalog(db, actor)
 
 
 @router.post('/admin/scopes/{scope}/draft')
