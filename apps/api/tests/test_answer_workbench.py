@@ -391,7 +391,38 @@ async def test_student_teacher_chat_permissions_history_and_model_failure(client
         raise RuntimeError('synthetic provider outage')
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=broken))
     failed = await post(client, '/mini/ask', {'question': '高中一年级1班数学成绩'})
-    assert failed['messages'][-1]['serviceFailure'] and not failed['messages'][-1]['sources']
+    answer = failed['messages'][-1]
+    assert answer['serviceFailure'] and not answer['fallback']
+    assert '分析未完成' in answer['text'] and answer['table'][0]['count'] == 2
+    assert [r['kind'] for r in answer['sources']] == ['score']
+
+
+async def test_diagnostic_module_scores_keep_exact_page_sources(client, test_db, actors, setup, monkeypatch):
+    row = await report_row(client, setup['exam'])
+    row['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    report = (await save_report(client, setup['exam'], [row]))['reports'][0]
+    original = service.report_evidence
+
+    async def labeled_evidence(*args):
+        refs, pages = await original(*args)
+        pages[0]['text'] = '阅读与鉴赏 28/55分\n写作 46/50分\n语言文字运用 5/15分'
+        return refs, pages
+
+    def unexpected_call():
+        raise AssertionError('labeled scores should not need external inference')
+
+    monkeypatch.setattr(service, 'report_evidence', labeled_evidence)
+    monkeypatch.setattr(service, 'get_model_gateway', unexpected_call)
+    switch(actors, test_db, 'student')
+    question = '请列出我的诊断报告里阅读与鉴赏、语言文字运用和作文各得多少分？'
+    answer = (await post(client, '/mini/ask', {'question':question}))['messages'][-1]
+    assert not answer['fallback'] and not answer.get('serviceFailure')
+    assert all(value in answer['text'] for value in ('28/55','5/15','46/50'))
+    assert len(answer['sources']) == 1 and answer['sources'][0]['reportId']==report['id']
+    assert answer['sources'][0]['page']==1
+    ambiguous = [{'source':{'reportId':report['id'],'page':1},'text':'写作 45/50分 写作 46/50分'}]
+    assert service.report_score_items(ambiguous,'作文得分') == ('', [])
+    assert service.report_query_topic('打开作文批改报告') == 'essay'
 
 
 @pytest.mark.asyncio
