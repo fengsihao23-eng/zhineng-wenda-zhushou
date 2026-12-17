@@ -9,6 +9,7 @@ import re
 import time
 import unicodedata
 from zoneinfo import ZoneInfo
+from openai import APITimeoutError
 from sqlalchemy import Uuid, cast, func, null, select, true, type_coerce, union_all, update
 from sqlalchemy.dialects.postgresql import JSONB as PgJSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -52,6 +53,9 @@ REFERRED_EXAM = THIS_EXAM + r'|那次|那场|刚才'
 EXAM_CHANGE = r'月考|期中|期末|最近|最新|另一|上[一场次回]|下[一场次回]'
 EXAM_CODE = r'(?<![a-z0-9-])EX-\d{8}-[a-z0-9]+(?![a-z0-9-])'
 METRIC = re.compile(r'(-?\d+(?:\.\d+)?)\s*(分(?!钟)|名|位|%)')
+MODEL_PRIMARY_TIMEOUT = 30
+MODEL_RETRY_TIMEOUT = 8
+HY4_FLASH_MAX_TOKENS = 12_000
 
 
 def fail(message, status=422, code='ANSWER_INVALID'):
@@ -881,6 +885,52 @@ def verified_metrics(scores, table, reports):
     return allowed
 
 
+async def model_completion(gateway, messages, *, timeout, max_tokens, disable_thinking=False):
+    """Return a complete reply and whether an interrupted reply can be retried."""
+    try:
+        options = {'disable_thinking': True} if disable_thinking else {}
+        response = await gateway.chat(messages=messages, temperature=0.1, max_tokens=max_tokens, timeout=timeout, **options)
+    except Exception as exc:
+        logger.warning('answer_model_unavailable', extra={'failure_kind': type(exc).__name__, 'retry': disable_thinking})
+        return '', isinstance(exc, (TimeoutError, APITimeoutError))
+    reason = getattr(response, 'finish_reason', None)
+    if reason == 'length':
+        logger.warning('answer_output_limit_reached', extra={'max_tokens': max_tokens, 'retry': disable_thinking})
+        return '', True
+    if reason in ('content_filter', 'tool_calls', 'function_call'):
+        return '', False
+    reply = (response.content or response.text or '').strip()
+    return reply, not reply
+
+
+async def workbench_model_answer(system, question, allowed_metrics, *, has_evidence, report_analysis, trial):
+    try:
+        gateway = get_model_gateway()
+    except Exception as exc:
+        logger.warning('answer_model_unavailable', extra={'failure_kind': type(exc).__name__})
+        return ''
+    hy4_flash = getattr(gateway, 'supports_thinking_toggle', False)
+    quick_retry = hy4_flash and has_evidence and not trial
+    total_seconds = MODEL_PRIMARY_TIMEOUT + (MODEL_RETRY_TIMEOUT if quick_retry else 0)
+    started = time.monotonic()
+    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
+    answer, can_retry = await model_completion(gateway, messages, timeout=MODEL_PRIMARY_TIMEOUT,
+        max_tokens=HY4_FLASH_MAX_TOKENS if hy4_flash else 7000)
+    verify_report_text = bool(answer and metrics(answer) - allowed_metrics and report_analysis and not trial)
+    if not (can_retry and quick_retry or verify_report_text):
+        return answer
+    seconds_left = min(MODEL_RETRY_TIMEOUT, int(total_seconds - (time.monotonic() - started)))
+    if seconds_left <= 0:
+        return ''
+    instruction = ('请用纯文字概括报告中明确指出的问题和建议。省略分数、得分率、排名和人数，仍标出对应报告页码。'
+                   if verify_report_text else '直接根据已提供的资料回答。写出简短结论和可核对的出处。')
+    retry, _ = await model_completion(gateway, [messages[0], {'role': 'user', 'content': question+'\n'+instruction}],
+        timeout=seconds_left, max_tokens=1200 if quick_retry else 3600, disable_thinking=quick_retry)
+    if retry and not metrics(retry) - allowed_metrics:
+        return retry
+    return ''
+
+
 async def evaluate(db, actor, info, question, config, context=None, roles=None):
     effective = await identity_actor(db, actor, info)
     limits = config.get('limits')
@@ -1117,27 +1167,15 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     module_scores, module_refs = report_score_items(report_text, query) if want_report and not config.get('testStage') else ('', [])
     direct = (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
         r'对比|比较|趋势|分步|排名|名次|第\s*\d+\s*题|为什么|具体分析|详细分析|原因', query)
-    incomplete = False
     text = module_scores or tips or overview
     if direct and module_refs:
         refs = module_refs
-    model_deadline = 30
+    allowed_metrics = verified_metrics(raw_data, table, excerpts)
     if not direct:
-        started = time.monotonic()
-        try:
-            gateway = get_model_gateway()
-            response = await gateway.chat(messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': question}],
-                                          temperature=0.1, max_tokens=7000, timeout=model_deadline)
-            text = (response.content or response.text or '').strip()
-            incomplete = getattr(response, 'finish_reason', None) == 'length'
-            if incomplete:
-                logger.warning('answer_output_limit_reached')
-            if not text and not incomplete:
-                raise ValueError('empty answer')
-        except Exception as exc:
-            logger.warning('answer_model_unavailable', extra={'failure_kind': type(exc).__name__})
-            incomplete = True
-    if incomplete:
+        text = await workbench_model_answer(system, question, allowed_metrics, has_evidence=bool(report_text or table),
+            report_analysis=want_report, trial=bool(config.get('testStage')))
+    model_failed = not direct and not text
+    if model_failed:
         if config.get('testStage') or not (report_text or table):
             return {**refusal('模型调用暂不可用，未生成有依据的回答。请稍后重试或选择人工留言。', serviceFailure=True), **annotations}
         verified_tips = (study_tips(report_text, '复习建议') if 'study' in limits['topics']
@@ -1146,26 +1184,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         text = '\n\n'.join(verified or ['可打开下方报告来源查看诊断和复习建议。'])
         text += '\n本次 AI 分析未完成，请稍后重试。'
         annotations['serviceFailure'] = True
-    allowed_metrics = verified_metrics(raw_data, table, excerpts)
-    if not direct and not incomplete and metrics(text) - allowed_metrics:
-        if want_report and not config.get('testStage'):
-            # Qualitative findings remain useful when the PDF renders its numbers
-            # in a layout that cannot reliably be checked as text.
-            retry_budget = min(10, int(model_deadline - (time.monotonic() - started)))
-            text = ''
-            if retry_budget > 0:
-                try:
-                    retry = await gateway.chat(messages=[{'role': 'system', 'content': system},
-                        {'role': 'user', 'content': question + '\n请用纯文字概括报告中明确指出的问题和建议。'
-                         '省略分数、得分率、排名和人数，仍标出对应报告页码。'}],
-                        temperature=0.1, max_tokens=3600, timeout=retry_budget)
-                    if getattr(retry, 'finish_reason', None) != 'length':
-                        text = (retry.content or retry.text or '').strip()
-                except Exception:
-                    text = ''
-            if not text or metrics(text) - allowed_metrics:
-                text = '已找到本次考试的相关报告。可打开下方数据来源，查看报告中的具体诊断和改进建议。'
-        elif not config.get('testStage') and (explicit_topic == 'scores' or (inherited and subject_ids and explicit_topic is None)):
+    if not direct and not model_failed and metrics(text) - allowed_metrics:
+        if not config.get('testStage') and (explicit_topic == 'scores' or (inherited and subject_ids and explicit_topic is None)):
             # The text failed validation, but the score table was built from
             # the exam's authorized database rows. Publish it only after the
             # same source and account checks that protect a regular answer.

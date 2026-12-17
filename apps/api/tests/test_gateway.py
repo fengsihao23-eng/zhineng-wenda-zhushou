@@ -1,5 +1,6 @@
 """The gateway honors explicit provider configuration."""
 import json
+import asyncio
 
 import httpx
 import pytest
@@ -104,3 +105,33 @@ async def test_cloudbase_chat_and_stream_use_configured_endpoint_and_model(
         assert [chunk.text for chunk in chunks] == ["你好"]
 
     assert requests == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_hy4_thinking_override_is_scoped_to_one_request(monkeypatch, cloudbase_settings):
+    monkeypatch.setattr(cloudbase_settings, "CLOUDBASE_MODEL", "hy4-flash")
+    seen = {}
+
+    def respond(request):
+        body = json.loads(request.content)
+        seen[body["max_tokens"]] = body
+        return httpx.Response(200, json={
+            "id": "fixture", "created": 1, "model": body["model"], "object": "chat.completion",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "结果"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr("app.ai.providers.openai_compatible.AsyncOpenAI",
+                            lambda **options: AsyncOpenAI(**options, http_client=client))
+        gateway = ModelGateway()
+        message = [{"role": "user", "content": "只回复结果"}]
+        await asyncio.gather(
+            gateway.chat(messages=message, max_tokens=12000),
+            gateway.chat(messages=message, max_tokens=1200, disable_thinking=True),
+        )
+        assert gateway.runtime_status["reasoning_effort"] == "high"
+        assert seen[12000]["reasoning_effort"] == "high"
+        assert "thinking" not in seen[12000]
+        assert seen[1200]["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in seen[1200]

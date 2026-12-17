@@ -130,12 +130,18 @@ class ModelGateway:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         timeout: int = 30,
-        trace_context: dict | None = None
+        trace_context: dict | None = None,
+        disable_thinking: bool = False,
     ) -> ModelResponse:
         """统一对话调用"""
         model = model or settings.DEFAULT_MODEL
         provider = self._get_provider(model)
         model = self._model_for_provider(provider, model)
+        provider_options = {}
+        if disable_thinking:
+            if provider is not self.providers.get("cloudbase") or not self.supports_thinking_toggle:
+                raise ValueError("The selected model does not support disabling thinking")
+            provider_options["disable_thinking"] = True
 
         # 转换ChatMessage对象为dict
         message_dicts = []
@@ -156,6 +162,7 @@ class ModelGateway:
                     tools=tools,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **provider_options,
                 ),
                 timeout=timeout
             )
@@ -216,6 +223,11 @@ class ModelGateway:
         if default_model and provider.name.lower().startswith("openai") and "deepseek" in (model or "").lower():
             return default_model
         return model
+
+    @property
+    def supports_thinking_toggle(self) -> bool:
+        provider = self.providers.get("cloudbase")
+        return isinstance(provider, OpenAICompatibleProvider) and provider.default_model == "hy4-flash"
 
     @property
     def runtime_status(self) -> dict[str, object]:

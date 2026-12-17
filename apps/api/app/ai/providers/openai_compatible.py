@@ -41,6 +41,7 @@ class OpenAICompatibleProvider(BaseProvider):
         tools: list[dict] | None = None,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        disable_thinking: bool = False,
         **kwargs
     ) -> ModelResponse:
         """同步调用"""
@@ -58,8 +59,13 @@ class OpenAICompatibleProvider(BaseProvider):
         if tools:
             params["tools"] = tools
 
-        if self.extra_body is not None:
-            params["extra_body"] = self.extra_body
+        extra_body = self.extra_body
+        if disable_thinking:
+            extra_body = dict(extra_body or {})
+            extra_body.pop("reasoning_effort", None)
+            extra_body["thinking"] = {"type": "disabled"}
+        if extra_body is not None:
+            params["extra_body"] = extra_body
         response = await self.client.chat.completions.create(**params)
 
         latency_ms = int((time.time() - start) * 1000)

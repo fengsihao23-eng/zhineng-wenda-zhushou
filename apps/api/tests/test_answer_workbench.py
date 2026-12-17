@@ -295,6 +295,60 @@ async def test_report_summary_and_truncated_completion_keep_checked_sources(clie
     assert followup['questionStatus']['quota']['used'] == 1
 
 
+@pytest.mark.parametrize('first_result', ['timeout', 'length', 'empty'])
+async def test_hy4_report_retries_once_without_thinking(client, test_db, actors, setup, monkeypatch, first_result):
+    row = await report_row(client, setup['exam'])
+    row['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    report = (await save_report(client, setup['exam'], [row]))['reports'][0]
+    calls = []
+
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            if first_result == 'timeout':
+                raise TimeoutError('synthetic deadline')
+            reason = 'length' if first_result == 'length' else 'stop'
+            return SimpleNamespace(content='', text='', finish_reason=reason)
+        return SimpleNamespace(content='阅读报告第2页，先练习基础方程。', text=None, finish_reason='stop')
+
+    monkeypatch.setattr(service, 'get_model_gateway',
+        lambda: SimpleNamespace(chat=complete, supports_thinking_toggle=True))
+    switch(actors, test_db, 'student')
+    result = await post(client, '/mini/ask', {'question':'详细分析我的数学诊断报告'})
+    answer = result['messages'][-1]
+    assert answer['text'] == '阅读报告第2页，先练习基础方程。'
+    assert not answer['fallback'] and not answer.get('serviceFailure')
+    assert {ref['reportId'] for ref in answer['sources']} == {report['id']}
+    assert [req['max_tokens'] for req in calls] == [12000,1200]
+    assert [req.get('disable_thinking',False) for req in calls] == [False,True]
+    assert sum(req['timeout'] for req in calls) <= 38
+    assert result['questionStatus']['quota']['used'] == 1
+
+
+async def test_failed_hy4_retry_retains_valid_sources_and_releases_quota(client, test_db, actors, setup, monkeypatch):
+    row = await report_row(client, setup['exam'])
+    row['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    report = (await save_report(client, setup['exam'], [row]))['reports'][0]
+    calls = []
+
+    async def timeout_or_fabricate(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise TimeoutError('synthetic deadline')
+        return SimpleNamespace(content='已核实得分777分。', text=None, finish_reason='stop')
+
+    monkeypatch.setattr(service, 'get_model_gateway',
+        lambda: SimpleNamespace(chat=timeout_or_fabricate, supports_thinking_toggle=True))
+    switch(actors, test_db, 'student')
+    result = await post(client, '/mini/ask', {'question':'详细分析我的数学诊断报告'})
+    answer = result['messages'][-1]
+    assert answer['serviceFailure'] and not answer['fallback'] and '777' not in answer['text']
+    assert '分析未完成' in answer['text']
+    assert {ref['reportId'] for ref in answer['sources']} == {report['id']}
+    assert len(calls)==2
+    assert result['questionStatus']['quota']['used']==0
+
+
 def test_long_report_finds_requested_page_and_prioritizes_relevant_evidence():
     pages = [{'source': {'page': i, 'reportId': 'r', 'label': str(i)}, 'text': '普通内容' * 100}
              for i in range(1, 12)]
