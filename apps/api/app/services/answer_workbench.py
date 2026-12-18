@@ -11,6 +11,7 @@ import time
 import unicodedata
 from zoneinfo import ZoneInfo
 from openai import APITimeoutError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Uuid, cast, func, null, select, true, type_coerce, union_all, update
 from sqlalchemy.dialects.postgresql import JSONB as PgJSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1130,9 +1131,36 @@ async def model_completion(gateway, messages, *, timeout, max_tokens, disable_th
     return reply, not reply
 
 
-def supported_summary(answer, allowed_metrics, pages):
-    cited = {int(n) for n in re.findall(r'第\s*([0-9]{1,3})\s*页', unicodedata.normalize('NFKC', answer))}
-    return bool(cited) and cited <= pages and not metrics(answer) - allowed_metrics
+class ReportSummary(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    answer: str = Field(min_length=1, max_length=500)
+    evidence: list[str] = Field(min_length=1, max_length=3)
+
+
+def supported_summary(reply, pages):
+    """Derive page citations by matching excerpts from a single authorized report."""
+    try:
+        summary = ReportSummary.model_validate_json(reply)
+    except ValidationError:
+        return ''
+
+    def normalize(value):
+        return re.sub(r'\s+', '', unicodedata.normalize('NFKC', value))
+
+    answer = summary.answer.strip()
+    if (not answer or not safe_excerpt(answer) or metrics(answer)
+            or re.search(r'页|\d+/\d+|\d+人', normalize(answer))):
+        return ''
+    cited = set()
+    for quote in summary.evidence:
+        snippet = normalize(quote)
+        if not 4 <= len(snippet) <= 120:
+            return ''
+        matches = [number for number, text in pages.items() if snippet in normalize(text)]
+        if len(matches) != 1:
+            return ''
+        cited.add(matches[0])
+    return answer + '\n依据：报告' + '、'.join(f'第{number}页' for number in sorted(cited)) + '。'
 
 
 async def workbench_model_answer(system, question, allowed_metrics, *, has_evidence, report_analysis, trial,
@@ -1148,20 +1176,22 @@ async def workbench_model_answer(system, question, allowed_metrics, *, has_evide
     started = time.monotonic()
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
     if quick_retry and summary_pages:
-        # Two bounded attempts. Extract from one report first and use high reasoning if verification fails.
-        messages[1]['content'] = question + (
-            '\n本次只提取这份报告中有明确依据的定性结论。用一两句说明关键问题和一个具体练习方法。'
-            '省略所有分数、比例、排名和人数。只用数字标注题号和实际来源页码，格式为“第X页”。'
-            '如果资料缺少具体作答或错因，请说明缺少的依据，避免猜测。')
-        summary, can_retry = await model_completion(gateway, messages, timeout=6, max_tokens=1200,
-                                                   disable_thinking=True)
-        if supported_summary(summary, allowed_metrics, summary_pages):
-            return summary
-        if not summary and not can_retry:
-            return ''
-        detailed, _ = await model_completion(gateway, messages, timeout=MODEL_PRIMARY_TIMEOUT,
-                                             max_tokens=HY4_FLASH_MAX_TOKENS)
-        return detailed if supported_summary(detailed, allowed_metrics, summary_pages) else ''
+        instruction = (
+            '本次为内部报告摘要，只输出 JSON 对象 {"answer":"给用户的定性回答","evidence":["原文片段"]}。'
+            '下文的正文格式要求仅适用于 answer，出处统一交由服务端核对并标注。'
+            'answer 用一两句说明有依据的关键问题和练习方法，省略分数、比例、排名和人数。'
+            '缺少作答过程时不要猜测错因。页码由系统添加，answer 中不要写页码。'
+            'evidence 逐字复制 reports 的 text 中最能支持结论的一至两段连续原文，每段 8 至 35 字，'
+            '不要改写、拼接或使用省略号，避免重复出现的标题。')
+        for timeout in (6, 4):
+            messages[0] = {'role': 'system', 'content': instruction + '\n' + system}
+            raw, retryable = await model_completion(gateway, messages, timeout=timeout, max_tokens=1200,
+                                                    disable_thinking=True)
+            verified = supported_summary(raw, summary_pages)
+            if verified or (not raw and not retryable):
+                return verified
+            instruction += '\n请只选一段在原文中完整出现且能唯一定位的短句作为依据。'
+        return ''
     answer, can_retry = await model_completion(gateway, messages, timeout=MODEL_PRIMARY_TIMEOUT,
         max_tokens=HY4_FLASH_MAX_TOKENS if hy4_flash else 7000)
     verify_report_text = bool(answer and metrics(answer) - allowed_metrics and report_analysis and not trial)
@@ -1580,7 +1610,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
         summary_pages = None
         if (focus and len(query) <= 60 and len({p['source']['reportId'] for p in report_text}) == 1
                 and not explicit_comparison and not re.search(r'深度|详细分析|逐项|逐题|设计|制定|对比|推理|几分|多少分|分数|排名|名次|得分率', query)):
-            summary_pages = {p['source']['page'] for p in excerpts}
+            summary_pages = {p['source']['page']: p['text'] for p in excerpts}
         text = await workbench_model_answer(system, model_question, allowed_metrics, has_evidence=bool(report_text or table),
             report_analysis=want_report, trial=bool(config.get('testStage')), summary_pages=summary_pages)
     model_failed = not direct and not text

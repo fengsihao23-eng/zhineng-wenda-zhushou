@@ -876,7 +876,7 @@ async def test_unfamiliar_phrasing_uses_only_authorized_evidence_and_the_current
             q = json.loads(kwargs['messages'][1]['content'])['question']
             return SimpleNamespace(content=json.dumps({'intent': labels[q], 'person': 'current'}))
         calls.append(kwargs)
-        return SimpleNamespace(content='建议根据第2页报告复习移项变号。')
+        return SimpleNamespace(content=json.dumps({'answer': '建议先复习移项变号。', 'evidence': ['易错点：移项变号。']}))
 
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=respond, supports_thinking_toggle=True))
     monkeypatch.setattr(service, 'report_evidence', evidence)
@@ -915,20 +915,26 @@ async def test_unfamiliar_phrasing_uses_only_authorized_evidence_and_the_current
     assert not answer['fallback'] and '复习建议' in calls[-1]['messages'][1]['content']
 
 
-@pytest.mark.parametrize('bad', ['请核对第8页。', '本次得分199分，见第2页。', '没有页码。'])
+@pytest.mark.parametrize('bad', [
+    '第2页建议练习方程。',
+    '{"answer":"本次得分199分。","evidence":["练习方程"]}',
+    '{"answer":"在第8页。","evidence":["练习方程"]}',
+    '{"answer":"先练习方程。","evidence":["杜撰的出处"]}',
+    '{"answer":"先练习方程。","evidence":["共同标题"]}',
+])
 async def test_single_report_summary_verifies_facts_before_display(monkeypatch, bad):
     calls = []
 
     async def complete(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(content=bad if len(calls) == 1 else '报告第2页建议练习方程。')
+        return SimpleNamespace(content=bad if len(calls) == 1 else '{"answer":"建议练习方程。","evidence":["练习方程"]}')
 
     monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=complete, supports_thinking_toggle=True))
     answer = await service.workbench_model_answer('学情助手', '我哪块最该补', {(90, '分')}, has_evidence=True,
-        report_analysis=True, trial=False, summary_pages={2})
-    assert answer == '报告第2页建议练习方程。'
-    assert [c.get('disable_thinking', False) for c in calls] == [True, False]
-    assert sum(c['timeout'] for c in calls) <= 38
+        report_analysis=True, trial=False, summary_pages={1: '共同标题', 2: '共同标题\n练习 方程。'})
+    assert answer == '建议练习方程。\n依据：报告第2页。'
+    assert [c.get('disable_thinking', False) for c in calls] == [True, True]
+    assert sum(c['timeout'] for c in calls) <= 10
 
 
 async def test_intent_boundaries_apply_before_and_after_inference(client, test_db, actors, setup, monkeypatch):
