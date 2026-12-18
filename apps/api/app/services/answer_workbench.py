@@ -45,16 +45,34 @@ EXAM_SCOPE_QUERY = (r'(?:请问[,，]?\s*)?(?:(?:我的账号|本账号|当前�
                     r'(?:哪些|什么|哪几场|哪几次|哪几门)\s*(?:考试(?:的?(?:数据|科目|成绩|报告))?|科目)'
                     r'(?:呢|吗)?[?!.。\s]*')
 REPORT_LIST_QUERY = (r'(?:请帮我|请|帮我|我想)?\s*(?:查看|列出|查询)\s*'
-                     r'(?:已授权的|已开放的|我可以查看的)(?:学情)?诊断报告[?!.。\s]*')
+                     r'(?:已授权的|已开放的|我可以查看的)(?:学情)?诊断报告[?!.。\s]*|'
+                     r'(?:我)?(?:现在|目前)?(?:可以|能|能够)?(?:查询|查看|看|查|有)(?:到)?'
+                     r'(?:哪些|哪几份)(?:已开放的)?(?:学情)?诊断报告(?:呢|吗)?[?!.。\s]*')
 SUBJECT_QUERY = r'语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
 DIAGNOSIS_QUERY = (r'(?:哪些|什么)(?:方面|地方)?(?:有)?问题|有什么不足|哪里(?:有问题|薄弱|没掌握|失分)|'
-                   r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板')
+                   r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板|'
+                   r'(?:哪个|哪些|什么|哪几个)知识点.{0,5}(?:没掌握|薄弱|不牢)|(?:怎么|怎样|如何)订正')
 QUESTION_LIST_QUERY = (
     r'(?:错|做错|答错|没做对|没答对|失分|丢分|扣分)(?:了|的)?\s*(?:哪些|哪几|哪一|什么)\s*(?:道|个)?(?:小?题|题目)|'
     r'(?:哪些|哪几|哪一|什么)\s*(?:道|个)?(?:小?题|题目)\s*(?:都)?(?:答错|做错|错|没做对|没答对|失分|丢分|扣分)|'
-    r'(?:错题|失分题|丢分题)(?:具体)?(?:有|是)?(?:哪些|哪几道|题号)'
+    r'(?:错题|失分题|丢分题)(?:具体)?(?:有|是)?(?:哪些|哪几道|题号)|'
+    r'(?:哪些|哪几道)(?:是)?(?:错题|失分题|丢分题)'
 )
-QUESTION_NUMBERS = r'第\s*([0-9]{1,3})\s*题'
+CHINESE_DIGITS = '零一二三四五六七八九'
+QUESTION_NUMBERS = r'第\s*([0-9]{1,3}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*题'
+SHORT_PREFIX = r'(?:那(?:么)?|再)?\s*'
+SHORT_END = r'\s*(?:呢|吗|呀|啊)?[?!.。！\s]*'
+SHORT_CONTINUATION = SHORT_PREFIX + r'(?:继续|展开说说|详细说说|具体说说|具体一点|为什么)' + SHORT_END
+SAME_QUESTION = SHORT_PREFIX + r'(?:这道题|这一题|这题|该题)(?:的得分|得了几分|得了多少分)?' + SHORT_END
+SCORE_FOLLOWUP = (SHORT_PREFIX + r'(?:(?:我|他|她|该生|这位学生)(?:的)?\s*)?'
+                  r'(?:成绩|分数|得了(?:几|多少)分|多少分)' + SHORT_END)
+REPORT_FOLLOWUP = (SHORT_PREFIX + r'(?:(?:我|他|她|该生|这位学生)(?:的)?\s*)?'
+                   r'(?:打开|查看|看看)?\s*(?:学情|学情诊断|诊断|作文批改)?报告' + SHORT_END)
+PERSON_REFERENCE = r'(?<!其)[他她](?:的|这次|本次|呢)|(?:这|那|该)(?:个|位)?(?:学生|同学)|该生'
+OTHER_PERSON = r'其他(?:同学|学生)|别的(?:同学|学生)|另外(?:一)?(?:个|位)(?:同学|学生)|另一(?:个|位)(?:同学|学生)|换(?:个|一位)(?:同学|学生)'
+NAMED_PERSON = r'(?:名字叫|姓名(?:是|为|叫)|名叫|学号(?:是|为|为：|：))\s*\S|[「“"][^」”"]{1,24}[」”"]\s*(?:同学|学生)'
+GRADE_SCOPE = r'年级|高[一二三]|初[一二三]'
+ALL_SUBJECTS = r'各科|全科|所有科目|全部科目'
 REPORT_QUESTION_SCORE = re.compile(
     r'Q\s*(?P<number>[0-9]{1,3})(?:\s*\((?P<part>[0-9]{1,2})\))?'
     r'(?P<total>\s*\(大题合计\))?\s*[·•]\s*[\u4e00-\u9fff]{1,12}\s+'
@@ -454,7 +472,21 @@ def answer_topic(q, report_topic):
 
 def question_detail_query(q):
     return bool(re.search(QUESTION_LIST_QUERY, q) or
+                re.fullmatch(SHORT_PREFIX + r'(?:错题|失分题|丢分题|题号|' + QUESTION_NUMBERS + ')' + SHORT_END, q) or
                 (re.search(QUESTION_NUMBERS, q) and re.search(r'得了(?:几|多少)分|得[几多]分|得分|满分|失分|扣分|多少分', q)))
+
+
+def question_numbers(q):
+    numbers = set()
+    for value in re.findall(QUESTION_NUMBERS, q):
+        if value.isascii():
+            numbers.add(int(value))
+        elif '十' in value:
+            tens, units = value.split('十')
+            numbers.add(10 * CHINESE_DIGITS.index(tens or '一') + CHINESE_DIGITS.index(units or '零'))
+        else:
+            numbers.add(CHINESE_DIGITS.index(value))
+    return numbers
 
 
 def report_query_topic(q, has_exam=False):
@@ -464,7 +496,7 @@ def report_query_topic(q, has_exam=False):
         return 'reports'
     if re.search('作文|批改', q):
         return 'essay'
-    if question_detail_query(q):
+    if question_detail_query(q) or re.search(QUESTION_NUMBERS, q):
         return 'reports'
     if re.search('报告|诊断|学情|薄弱', q):
         return 'reports'
@@ -473,7 +505,7 @@ def report_query_topic(q, has_exam=False):
     return None
 
 
-def restriction(q, limits, topic):
+def restriction(q, limits, topic, greeting=False):
     custom = [s.strip() for s in limits.get('customProhibited', '').splitlines() if s.strip()]
     if any(unicodedata.normalize('NFKC', s).casefold() in q.casefold() for s in custom):
         return '命中补充禁止内容'
@@ -488,7 +520,7 @@ def restriction(q, limits, topic):
         return '超出学校学习业务'
     if topic and topic not in limits.get('topics', []):
         return '该主题当前未开放回答'
-    if not topic and not re.search(r'你好|您好|hello|^hi$|继续|这次|那次|怎么样|呢', q, re.I):
+    if not topic and not greeting:
         return '不属于可答主题'
     return None
 
@@ -602,6 +634,32 @@ def target_match(snapshot, q):
     return True
 
 
+def named_students(snapshots, question):
+    identity_text = re.sub(QUESTION_NUMBERS, ' ', question)
+    ids = {sid for sid, person in snapshots.items()
+           if sid in identity_text or (person.get('platform_id') and re.search(
+               r'(?<!\d)' + re.escape(str(person['platform_id'])) + r'(?!\d|\s*班)', identity_text))}
+    return ids or {sid for sid, person in snapshots.items() if person.get('name') and person['name'] in question}
+
+
+def context_target(context):
+    """Resolve a single object from the previous turn's already authorized sources."""
+    targets = set()
+    for ref in context.get('sources', []):
+        kind, key = ref.get('targetKind'), ref.get('target')
+        if ref.get('kind') == 'score' and kind == 'student':
+            key, = ref['studentIds']
+        if not key:
+            continue
+        if ref.get('kind') == 'report' and not kind:
+            # Older report references stored only their target key.
+            kind = ('school' if key == 'school' else 'class' if '|' in key else
+                    'student' if re.fullmatch(r'[0-9a-f-]{36}', key, re.I) else 'grade')
+        if kind:
+            targets.add((kind, key))
+    return next(iter(targets)) if len(targets) == 1 else None
+
+
 def search_exam_name(name):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', name)).casefold()
 
@@ -702,8 +760,8 @@ def safe_excerpt(excerpt):
 
 def study_tips(pages, query):
     """Quote complete, labeled study-plan instructions for a single authorized report."""
-    if (not re.search(r'(?:学习|复习|训练|订正)(?:的)?建议|怎么复习', query)
-            or re.search(r'对比|比较|分析|原因|制定|设计|为什么|第\s*\d+\s*题|针对|作文|写作|阅读', query)
+    if (not re.search(r'(?:学习|复习|训练|订正)(?:的)?建议|(?:怎么|怎样|如何)复习', query)
+            or re.search(r'对比|比较|分析|原因|制定|设计|为什么|针对|作文|写作|阅读|' + QUESTION_NUMBERS, query)
             or len({p['source']['reportId'] for p in pages}) != 1):
         return ''
     requested = re.search(r'([一二两三四五六七八九十\d]+)\s*(?:条|点|个)', query)
@@ -762,7 +820,7 @@ def report_score_items(pages, query):
 
 def report_question_scores(pages, question, exam, subject):
     """Read explicit question headings from one authorized personal report."""
-    wanted = {int(value) for value in re.findall(QUESTION_NUMBERS, question)}
+    wanted = question_numbers(question)
     items, ambiguous = {}, set()
     for page in pages:
         ref = page['source']
@@ -896,6 +954,11 @@ async def teacher_student_scope(db, actor, info, exams, question, limits):
     return {**refusal('\n'.join(lines), fallback=False), 'sources': refs}
 
 
+def report_reference(report):
+    return {'kind': 'report', 'examId': str(report.exam_id), 'reportId': str(report.id), 'version': report.version,
+            'label': report.report_code, 'target': report.target_key, 'targetKind': report.attribution['kind']}
+
+
 async def report_evidence(db, actor, reports):
     import pypdfium2 as pdfium
     refs, texts, remaining = [], [], 40000
@@ -918,9 +981,8 @@ async def report_evidence(db, actor, reports):
                     finally:
                         page.close()
                     if text:
-                        ref = {'kind': 'report', 'examId': str(report.exam_id), 'reportId': str(report.id),
-                               'version': report.version, 'page': index+1,
-                               'label': report.report_code+' · 第'+str(index+1)+'页', 'target': report.target_key}
+                        ref = {**report_reference(report), 'page': index+1,
+                               'label': report.report_code+' · 第'+str(index+1)+'页'}
                         refs.append(ref)
                         texts.append({'source': ref, 'text': text})
                         remaining -= len(text)
@@ -1005,19 +1067,38 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     full_scope = generic_exam_scope or report_list_question
     # In a general scope question, "考试" refers to the category even if an exam has that exact name.
     explicit, query = ([], question_text) if full_scope else explicit_exams(question_text, metadata)
+    greeting = bool(re.fullmatch(r'(你好|您好|hi|hello)[！!。.\s]*', question_text, re.I))
+    subject_names = sorted({s['n'] for exam in metadata for s in exam['subjects']})
+    subject_pattern = '|'.join([SUBJECT_QUERY, *(re.escape(name) for name in subject_names)])
+    short_subject = bool(re.fullmatch(SHORT_PREFIX + r'(?:我|他|她)?(?:的)?\s*(?:' + subject_pattern + ')' + SHORT_END, query))
+    continuation = bool(re.fullmatch(SHORT_CONTINUATION, query))
+    prior_topic = context.get('reportTopic') if context else None
+    if context and 'reportTopic' not in context:
+        prior_topic = report_query_topic(context.get('scopeQuery', ''), has_exam=True)
+    if re.fullmatch(SAME_QUESTION, query):
+        prior_numbers = (context or {}).get('questionNumbers', [])
+        if len(prior_numbers) != 1:
+            return refusal('请补充想核对的题号，例如「第 5 题得了几分」。', fallback=False)
+        query = f'第{prior_numbers[0]}题得了几分'
+    if continuation and not context:
+        return refusal('请说明想接着查看哪次考试的成绩或诊断报告。', fallback=False)
     requested_report_topic = report_query_topic(query, bool(explicit or context))
+    if (short_subject or continuation) and not explicit and not requested_report_topic:
+        requested_report_topic = prior_topic
     scope_question = info['role'] == 'teacher' and re.search(
         r'(?:查看|查到|查询|看到|看见|看|查|开放|授权).{0,8}(?:哪些|哪几位|哪位)(?:同学|学生)', query)
     exam_scope_question = generic_exam_scope or re.search(r'查询权限|账号权限', query)
     explicit_topic = 'account' if scope_question or exam_scope_question else answer_topic(query, requested_report_topic)
-    hit = restriction(question_text, limits, explicit_topic)
+    if not explicit_topic and (short_subject or continuation):
+        explicit_topic = 'scores'
+    hit = restriction(question_text, limits, explicit_topic, greeting)
     if hit:
         return boundary_answer(limits, hit)
     if re.search(r'(尚未上传|未上传|不存在|未来).*(考试|成绩|报告)', question):
         return refusal('所述资料尚未上传或无法定位，资料不足，无法据此得出结论。')
-    if info['role'] == 'student' and re.search('其他同学|别的同学|所有同学|别人的|全班|全校|全年级', query):
+    if info['role'] == 'student' and re.search(
+            OTHER_PERSON + '|所有同学|哪些同学|哪些学生|别人的|全班|全校|全年级|(?<!其)[他她](?:的|这次|本次|呢)', query):
         return refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。')
-    greeting = bool(re.fullmatch(r'(你好|您好|hi|hello)[！!。\s]*', question_text.strip(), re.I))
     if not full_scope and (re.search(EXAM_CODE, query, re.I)
             or (not explicit and await names_unavailable_exam(db, actor, question_text, metadata))):
         return refusal('当前没有已开放且匹配的考试数据，请核对考试名称、ID或联系学校确认查询权限。')
@@ -1028,35 +1109,38 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         if not explicit and re.search(THIS_EXAM + '|最近|最新', query):
             relevant = metadata[:1]
         return await teacher_student_scope(db, actor, info, relevant, query, limits)
+    if (context and context.get('needsScope') and not full_scope and not explicit
+            and not re.search('最近|最新|期中|期末|月考', query)
+            and (short_subject or continuation or question_detail_query(query) or re.search(PERSON_REFERENCE, query)
+                 or re.fullmatch(SCORE_FOLLOWUP, query) or re.fullmatch(REPORT_FOLLOWUP, query))):
+        prompt = '请重新说明要查询的考试名称和学生或班级范围。' if info['role'] == 'teacher' else '请重新说明要查询的考试名称和科目。'
+        return refusal(prompt, fallback=False)
     selected = explicit or [e for e in metadata if any(k in query and k in e['name'] for k in ['期中', '期末', '月考'])]
     if exam_scope_question or report_list_question:
         selected = explicit or metadata
-    prior_query = ''
     inherited = False
     if (not selected and context and not re.search(EXAM_CHANGE, query)
-            and (re.search(REFERRED_EXAM, query) or not re.search('考试|联考|测验|测试', query))):
+            and (re.search(REFERRED_EXAM, query) or not re.search('考试|联考|测验', query))):
         selected = [e for e in metadata if e['id'] in context.get('examIds', [])]
-        if selected:
-            inherited = True
-            _, prior_query = explicit_exams(unicodedata.normalize('NFKC', context.get('scopeQuery', '')), selected)
+        inherited = bool(selected)
     if not selected:
-        if len(metadata) == 1:
-            selected = metadata
-        elif re.search('最近|最新|' + THIS_EXAM, query) and metadata:
+        if re.search('最近|最新|' + THIS_EXAM, query) and metadata:
             selected = metadata[:1]
+        elif len(metadata) == 1 and not re.search(r'另一|[上下][一场次回]', query):
+            selected = metadata
         elif not greeting and metadata:
-            return refusal('请说明要了解哪次考试：'+ '、'.join(e['name'] for e in metadata)+ '。', fallback=False,
-                choices=['查看'+e['name']+'成绩' for e in metadata[:4]])
-    q = (query + ' ' + prior_query).strip()
-    explicit_comparison = (bool(re.search('对比|比较|历次|变化|趋势|分别', q)) or
+            return refusal('请说明要了解哪次考试。', fallback=False,
+                choices=[e['name'] + ' ' + query for e in metadata[:4]
+                         if len(e['name']) + len(query) < 1500])
+    explicit_comparison = (bool(re.search('对比|比较|历次|变化|趋势|分别', query)) or
                            len({search_exam_name(e['name']) for e in explicit}) > 1 or
-                           sum(k in q for k in ['期中', '期末', '月考']) > 1)
+                           sum(k in query for k in ['期中', '期末', '月考']) > 1)
     if inherited and context.get('comparison'):
         explicit_comparison = True
     if len(selected) > 1 and not (explicit_comparison or exam_scope_question or report_list_question):
         return refusal('匹配到多场考试，请补充具体考试名称或说明需要对比哪些考试。', fallback=False,
-            choices=['查看'+e['name']+'成绩' for e in selected[:4]])
-    stages = [config['testStage']] if config.get('testStage') else list(dict.fromkeys(stage_for(g) for e in selected for g in e['grades'] if target_match({'grade': g}, re.sub(r'\d+\s*班', '', q)))) or info['stages'] or ['高中']
+            choices=[e['code'] + ' ' + query for e in selected[:4] if e['code'] and len(e['code']) + len(query) < 1500])
+    stages = [config['testStage']] if config.get('testStage') else list(dict.fromkeys(stage_for(g) for e in selected for g in e['grades'] if target_match({'grade': g}, re.sub(r'\d+\s*班', '', query)))) or info['stages'] or ['高中']
     for s in stages if config.get('testStage') or greeting else []:
         if not config['prompts'].get(s):
             return refusal(s+'学段暂无生效提示词，暂不能回答。可选择人工留言核查。', configurationFailure=True)
@@ -1076,57 +1160,79 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     if not selected:
         return {**refusal('当前没有已开放且匹配的考试数据，无法读取相关数据。请补充考试名称或联系学校核对开放设置。'), **annotations}
     all_subjects = (await db.scalars(select(Subject).where(Subject.school_id == actor.school_id))).all()
+    subjects = {str(s.id): s for s in all_subjects}
     subject_query = query
-    subject_ids = {str(s.id) for s in all_subjects if s.name in subject_query}
-    if inherited and not subject_ids and not re.search(SUBJECT_QUERY + '|各科|全科|所有科目', query):
-        subject_query = prior_query
+    subject_ids = {sid for sid, subject in subjects.items() if subject.name in subject_query}
+    same_exams = bool(context and {exam['id'] for exam in selected} == set(context.get('examIds', [])))
+    if same_exams and not subject_ids and not re.search(SUBJECT_QUERY + '|' + ALL_SUBJECTS, query):
         prior_subjects = context.get('subjectIds')
-        subject_ids = ({str(s.id) for s in all_subjects if s.name in prior_query} if prior_subjects is None else
-                       {str(s.id) for s in all_subjects if str(s.id) in prior_subjects})
+        if prior_subjects is None:
+            _, subject_query = explicit_exams(context.get('scopeQuery', ''), selected)
+            subject_ids = {sid for sid, subject in subjects.items() if subject.name in subject_query}
+        else:
+            subject_ids = set(prior_subjects) & subjects.keys()
     mentioned = set(re.findall(SUBJECT_QUERY, subject_query))
     if mentioned - {s.name for s in all_subjects}:
         return {**refusal('该科目暂无匹配的已上传资料，无法核对成绩或报告。'), **annotations}
+    selected_exam_ids = {identifier(e['id']) for e in selected}
+    configurations = (await db.scalars(select(ExamAdministration).where(
+        ExamAdministration.school_id == actor.school_id, ExamAdministration.id.in_(selected_exam_ids)))).all()
+    snapshots_by_exam = {str(admin.id): admin.configuration.get('snapshots', {}) for admin in configurations}
+    named = set()
+    matched_names = set()
+    for snapshots in snapshots_by_exam.values():
+        matches = named_students(snapshots, query)
+        named.update(matches)
+        matched_names.update(sid for sid in matches if target_match(snapshots[sid], query))
+    group_kind = ('class' if re.search(r'\d+\s*班', query) else
+                  'grade' if re.search(GRADE_SCOPE, query) else
+                  'school' if re.search(r'全校|学校|(?:所有|全部|全体)(?:学生|同学)', query) else None)
+    target = None
+    if info['role'] == 'student':
+        if named - {info['id']}:
+            return {**refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。'), **annotations}
+        target = ('student', info['id'])
+    elif named or re.search(NAMED_PERSON, query):
+        if len(matched_names) != 1:
+            return {**refusal('请补充学生 ID 或年级班级，便于确认要查询的学生。', fallback=False), **annotations}
+        target = ('student', next(iter(matched_names)))
+    elif re.search(OTHER_PERSON, query):
+        return {**refusal('请补充要查询的学生姓名或 ID。', fallback=False), **annotations}
+    elif not group_kind:
+        if re.search('同学|学生', query) and not re.search(PERSON_REFERENCE, query):
+            return {**refusal('请补充要查询的学生姓名或 ID。', fallback=False), **annotations}
+        target = context_target(context) if same_exams else None
+        if re.search(PERSON_REFERENCE, query) and (not target or target[0] != 'student'):
+            return {**refusal('请补充所指学生的姓名或 ID。', fallback=False), **annotations}
     refs, table, raw_data, report_text, candidates = [], [], [], [], []
     source_stages = set()
-    if info['role'] == 'student':
-        for e in selected:
-            admin = await db.get(ExamAdministration, identifier(e['id']))
-            for sid, p in admin.configuration.get('snapshots', {}).items():
-                if sid != info['id'] and ((p.get('name') and p['name'] != info['name'] and p['name'] in query) or (p.get('platform_id') and re.search(r'(?<!\d)'+re.escape(str(p['platform_id']))+r'(?!\d)', query)) or sid in query):
-                    return {**refusal('学生仅可查询本人已开放的数据，不提供其他同学的成绩、名次或整体诊断。'), **annotations}
-    prior_report_topic = context.get('reportTopic') if inherited else None
-    if inherited and 'reportTopic' not in context:
-        prior_report_topic = report_query_topic(prior_query, has_exam=True)
-    report_topic = requested_report_topic or (prior_report_topic if explicit_topic != 'scores' else None)
+    report_topic = requested_report_topic or (prior_topic if inherited and explicit_topic != 'scores' else None)
     want_report = report_topic is not None
-    list_question_scores = (report_topic == 'reports' and question_detail_query(query)
+    report_lookup = want_report and not config.get('testStage') and re.fullmatch(REPORT_FOLLOWUP, query)
+    individual_questions = report_topic == 'reports' and (question_detail_query(query) or re.search(QUESTION_NUMBERS, query))
+    list_question_scores = (individual_questions and question_detail_query(query)
                             and not re.search(r'为什么|原因|怎么做|怎么解|怎样做|讲解|思路|标准答案', query)
                             and not config.get('testStage'))
     if (report_topic or 'scores') not in limits.get('topics', []):
         return boundary_answer(limits, '该主题当前未开放回答')
-    selected_exam_ids = {identifier(e['id']) for e in selected}
     if want_report:
         category = 'essay' if report_topic == 'essay' else 'diagnostic'
         candidates = [r for r in await authorized_report_rows(db, actor, info, selected_exam_ids)
                       if r.category == category and (not subject_ids or subject_ids.intersection(r.subject_ids))]
-        # An explicit object cannot select a different authorized object's report.
-        candidates = [r for r in candidates if any(target_match(p, q) for p in r.attribution.get('people', {}).values())]
-        named_people = {sid for r in candidates for sid, p in r.attribution.get('people', {}).items() if (p.get('name') and p['name'] in query) or (p.get('platform_id') and str(p['platform_id']) in query)}
-        if named_people:
-            candidates = [r for r in candidates if r.attribution.get('kind') == 'student' and r.target_key in named_people]
-        if list_question_scores:
+        if target:
+            candidates = [r for r in candidates if (r.attribution['kind'], r.target_key) == target]
+        elif group_kind:
+            candidates = [r for r in candidates if r.attribution['kind'] == group_kind
+                          and any(target_match(p, query) for p in r.attribution.get('people', {}).values())]
+        elif same_exams and context.get('sources'):
+            return {**refusal('请说明要查看哪位学生或哪个班级的报告。', fallback=False), **annotations}
+        if individual_questions:
+            if not target or target[0] != 'student':
+                return {**refusal('请说明要查看哪位学生的题目，也可以在个人诊断报告后继续提问。', fallback=False), **annotations}
             candidates = [r for r in candidates if r.report_type == 'student']
-            if info['role'] == 'teacher' and not named_people:
-                earlier = context.get('sources', []) if inherited else []
-                targets = {sid for ref in earlier if ref.get('targetKind') == 'student'
-                           for sid in ref.get('studentIds', [])}
-                targets.update(ref['target'] for ref in earlier if ref.get('kind') == 'report' and ref.get('target'))
-                if not targets:
-                    return {**refusal('请说明要查看哪位学生的失分题，也可以在该生的个人诊断报告后继续提问。', fallback=False), **annotations}
-                candidates = [r for r in candidates if r.target_key in targets]
             if len(candidates) > 1:
                 pinned = {ref['reportId'] for ref in context.get('sources', [])
-                          if ref.get('kind') == 'report'} if inherited and not named_people else set()
+                          if ref.get('kind') == 'report'} if inherited and not named else set()
                 if pinned:
                     preferred = [r for r in candidates if str(r.id) in pinned]
                     if preferred:
@@ -1138,33 +1244,22 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     else:
         for e in selected:
             eid = identifier(e['id'])
-            admin = await db.get(ExamAdministration, eid)
-            snapshots = admin.configuration.get('snapshots', {})
-            subjects = {str(s.id): s for s in all_subjects}
-            named = [sid for sid, p in snapshots.items() if (p.get('name') and p['name'] in query and (p['name'] != info['name'] or info['role'] != 'student')) or (p.get('platform_id') and re.search(r'(?<!\d)'+re.escape(str(p['platform_id']))+r'(?!\d)', query)) or sid in query]
-            if info['role'] == 'student':
-                named = [sid for sid in named if sid != info['id']]
-            if info['role'] == 'student' and named:
-                return {**refusal('学生仅可查询本人已开放的数据，不能提供其他同学的成绩、名次或整体诊断。'), **annotations}
-            if len(named) > 1:
-                return {**refusal('存在多个同名或匹配对象，请补充学生ID或年级班级以明确对象。', fallback=False), **annotations}
-            if (not named and info['role'] == 'teacher' and len(snapshots) == 1
-                    and 'score:student' in e['types'] and not re.search('班|年级|全校|所有|全部|平均|均分', query)
-                    and re.fullmatch(r'(?:查看|查询|我的|本次|这次|的|成绩|分数|\s)+', query)):
-                named = list(snapshots)
-            if named:
-                targets = named
-                kind = 'student'
-            elif info['role'] == 'student':
-                targets = [info['id']]
-                kind = 'student'
+            snapshots = snapshots_by_exam.get(e['id'], {})
+            if target:
+                kind, key = target
+                if kind == 'student':
+                    targets = [key] if key in snapshots else []
+                else:
+                    targets = [sid for sid, p in snapshots.items() if kind == 'school' or kind == 'grade' and p.get('grade') == key
+                               or kind == 'class' and p.get('grade', '')+'|'+str(p.get('class_number', '')) == key]
+            elif group_kind:
+                kind = group_kind
+                targets = [sid for sid, p in snapshots.items() if target_match(p, query)]
+            elif (len(snapshots) == 1 and 'score:student' in e['types']
+                  and re.fullmatch(r'(?:查看|查询|我的|本次|这次|的|成绩|分数|\s)+', query)):
+                kind, targets = 'student', list(snapshots)
             else:
-                has_class = bool(re.search(r'\d+\s*班', q))
-                has_grade = bool(re.search(r'年级|高[一二三]|初[一二三]', q))
-                kind = ('class' if has_class else 'grade' if has_grade else 'school')
-                if not has_class and not has_grade and not re.search('全校|学校|所有|全部', q):
-                    return {**refusal('请描述要查询的学生、年级班级或全校范围；无需预选考试及范围。', fallback=False), **annotations}
-                targets = [sid for sid, p in snapshots.items() if target_match(p, q)]
+                return {**refusal('请说明要查询的学生、年级班级或全校范围。', fallback=False), **annotations}
             if not targets:
                 return {**refusal('未找到与描述一致的已保存考试对象，请补充学生ID、年级或班级。'), **annotations}
             content_type = 'student' if info['role'] == 'student' else 'score:'+('student' if kind == 'student' else
@@ -1200,9 +1295,9 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
                 table.append({'subject': e['name']+' · '+label if len(selected)>1 else label, 'score': average,
                     'max': maxscore, 'count': len(rows), 'exam': e['name']})
                 first = next((p for sid, p in snapshots.items() if sid in relevant), {})
-                target = str(first.get('platform_id') or next(iter(relevant))) if kind == 'student' else first.get('grade', '')+'|'+str(first.get('class_number', '')) if kind == 'class' else first.get('grade', '') if kind == 'grade' else 'school'
+                target_key = str(first.get('platform_id') or next(iter(relevant))) if kind == 'student' else first.get('grade', '')+'|'+str(first.get('class_number', '')) if kind == 'class' else first.get('grade', '') if kind == 'grade' else 'school'
                 refs.append({'kind': 'score', 'examId': e['id'], 'subject': sub, 'targetKind': kind,
-                    'target': target, 'studentIds': sorted(relevant), 'contentType': content_type,
+                    'target': target_key, 'studentIds': sorted(relevant), 'contentType': content_type,
                     'label': e['name']+' · '+label+' · 已导入成绩', 'scoreDigest': score_stamp(rows)})
                 if kind == 'student':
                     raw_data.extend({'exam': e['name'], 'subject': label, 'score': float(v['score']),
@@ -1222,10 +1317,21 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             return {**refusal('报告来源学段与测试学段不匹配，请重新选择测试账号或问题。', configurationFailure=True), **annotations}
         if any(not config['prompts'].get(s) for s in source_stages):
             return {**refusal('相关学段暂无生效提示词，暂不能生成数据回答。', configurationFailure=True), **annotations}
-    if candidates:
+    if report_lookup:
+        for report in candidates[:8]:
+            try:
+                await current_file(db, effective, report)
+            except ApiError as exc:
+                if exc.code != 'REPORT_NOT_AVAILABLE':
+                    raise
+                continue
+            refs.append(report_reference(report))
+    elif candidates:
         report_refs, report_text = await report_evidence(db, effective, candidates)
         refs.extend(report_refs)
-    if want_report and not report_text:
+    if report_lookup and not refs:
+        return {**refusal('当前范围暂无可打开的报告文件。'), **annotations}
+    if want_report and not report_lookup and not report_text:
         return {**refusal('报告PDF当前无法解析出可核对的文本，暂不能据此分析。可进入报告中心查看原PDF，或选择人工留言。'), **annotations}
     report_status = {'status': 'available' if report_text else 'unreadable' if candidates else 'not_available',
                      'matchedReports': len(candidates), 'readPages': len(report_text)}
@@ -1245,13 +1351,17 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
             'subjects': [s.name for s in all_subjects if str(s.id) in subject_ids],
             'scores': raw_data, 'reports': excerpts, 'reportAvailability': report_status}, ensure_ascii=False))
     overview, has_summary = verified_overview(table, report_text)
-    score_lookup = explicit and table and re.fullmatch(r'(?:请|帮我|我想|我|在|查询|查看|看看|的|本次|这次|各科|所有科目|\s)*成绩[。？?！! ]*', query)
+    score_lookup = table and (explicit and re.fullmatch(
+        r'(?:请|帮我|我想|我|在|查询|查看|看看|的|本次|这次|各科|所有科目|\s)*成绩[。？?！! ]*', query)
+        or same_exams and (short_subject or re.fullmatch(SCORE_FOLLOWUP, query)))
     overview_query = has_summary and re.search(r'怎么样|考得怎样|考得如何|表现如何|概况|小结|薄弱点|诊断报告说明什么', query)
     tips = study_tips(report_text, query) if want_report and not config.get('testStage') else ''
     module_scores, module_refs = report_score_items(report_text, query) if want_report and not config.get('testStage') else ('', [])
-    direct = list_question_scores or (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
+    direct = report_lookup or list_question_scores or (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
         r'对比|比较|趋势|分步|排名|名次|第\s*\d+\s*题|为什么|具体分析|详细分析|原因', query)
     text = module_scores or tips or overview
+    if report_lookup:
+        text = '已找到当前范围内可查看的报告。展开下方「数据来源」即可打开。'
     if direct and module_refs:
         refs = module_refs
     if list_question_scores:
@@ -1292,9 +1402,15 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     info = await person(db, actor, identifier(info['userId']), True)
     if not await sources_allowed(db, actor, info, refs):
         return {**refusal('权限或来源版本已变化，本次数据回答已隐藏。'), **annotations}
+    report_ids = {ref['reportId'] for ref in refs if ref['kind'] == 'report'}
+    answered_subjects = {ref['subject'] for ref in refs if ref['kind'] == 'score'}
+    answered_subjects.update(sid for report in candidates if str(report.id) in report_ids for sid in report.subject_ids)
+    if not subject_ids and len(answered_subjects) == 1:
+        subject_ids = answered_subjects
     return {**refusal(text, fallback=False), **annotations, 'sources': refs, 'table': table or None,
-        'context': {'examIds': [e['id'] for e in selected], 'scopeQuery': q, 'sources': refs,
-                    'subjectIds': sorted(subject_ids), 'reportTopic': report_topic, 'comparison': explicit_comparison}}
+        'context': {'examIds': [e['id'] for e in selected], 'scopeQuery': query, 'sources': refs,
+                    'subjectIds': sorted(subject_ids), 'reportTopic': report_topic, 'comparison': explicit_comparison,
+                    'questionNumbers': sorted(question_numbers(query)) if individual_questions else []}}
 
 
 def companion(config, key, test_stage):
@@ -1435,7 +1551,7 @@ async def session_view(db, actor, info, row):
     for m in b['messages']:
         if not await sources_allowed(db, actor, info, m.get('sources', [])):
             m.update(text='当前权限或来源版本已变化，相关历史答复及来源已隐藏。', sources=[], table=None, restricted=True)
-    if b.get('context') and not await sources_allowed(db, actor, info, b['context'].get('sources', [])):
+    if b.get('context') and (b['context'].get('needsScope') or not await sources_allowed(db, actor, info, b['context'].get('sources', []))):
         b['context'] = None
     b['revision'] = row.revision
     return b
@@ -1454,13 +1570,15 @@ async def ask(db, actor, body, request_key):
     charged_day = await answer_capacity.reserve(db, actor)
     b = deepcopy(session.body) if session else {'id': str(rid), 'owner': info['role']+':'+info['id'], 'title': body.question[:30],
         'createdAt': stamp(), 'messages': [], 'context': None}
-    context = b.get('context') if not b.get('context') or await sources_allowed(db, actor, info, b['context'].get('sources', [])) else None
+    context = b.get('context')
+    if context and not context.get('needsScope') and not await sources_allowed(db, actor, info, context.get('sources', [])):
+        context = {'needsScope': True}
     config = await bundle(db, actor)
     answer = await evaluate(db, actor, info, body.question, config, context)
     if answer.get('serviceFailure') or answer.get('configurationFailure'):
         await answer_capacity.release(db, actor, charged_day)
     b['messages'].extend([{'id': str(uuid4()), 'role': 'user', 'text': body.question, 'at': stamp(), 'requestId': str(rid)}, answer])
-    b['context'] = answer.get('context') or context
+    b['context'] = answer.get('context') or ({'needsScope': True} if context else None)
     b['updatedAt'] = stamp()
     if session:
         from app.services.education_common import cas

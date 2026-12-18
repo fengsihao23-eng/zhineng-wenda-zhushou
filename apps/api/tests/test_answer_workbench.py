@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4, UUID
 import pytest
 from sqlalchemy import select, func, delete
-from app.db.models import User, TeacherProfile, Exam, ExamQueryGrant, ManagedReport, ReportFile
+from app.db.models import User, TeacherProfile, Exam, ExamAdministration, ExamQueryGrant, ManagedReport, ReportFile
 from app.db.models.answer_workbench import AnswerScope, AnswerSession, AnswerTicket, AnswerTrial
 from app.services import answer_workbench as service
 from test_education_workbench import actors  # noqa: F401
@@ -227,6 +227,8 @@ async def test_report_list_suggestion_opens_only_currently_visible_reports(clien
     assert '个人学情诊断 1 份' in answer['text'] and '班级单科诊断 1 份' in answer['text']
     assert len(answer['sources']) == 2
     assert {ref['reportId'] for ref in answer['sources']} == {personal['id'], class_report['id']}
+    colloquial = await post(client, '/mini/ask', {'question': '我能看到哪些诊断报告呢？'})
+    assert {r['reportId'] for r in colloquial['messages'][-1]['sources']} == {personal['id'], class_report['id']}
     results = await post(client, '/sources/inspect', {'sources':answer['sources']})
     assert all(item['allowed'] for item in results)
     assert hidden['id'] not in {ref['reportId'] for ref in answer['sources']}
@@ -494,7 +496,7 @@ async def test_colloquial_score_questions_match_exam_and_replace_prior_subject(c
     switch(actors, test_db, 'student')
     session = await post(client, '/mini/ask', {'question': f'我在{saved_exam.name}的数学成绩是多少'})
     assert session['messages'][-1]['table'][0]['subject'] == '数学'
-    for question in ('那我语文考得怎样', '那我语文考得怎么样', '那我语文考怎么样',
+    for question in ('那语文呢', '那我语文考得怎样', '那我语文考得怎么样', '那我语文考怎么样',
                      f'我在{saved_exam.name.replace("（高一）", " (高一)")}的语文考得怎么样',
                      f'{saved_exam.external_exam_id.lower()} 语文考得如何'):
         result = await post(client, '/mini/ask', {'question': question, 'session_id': session['id']})
@@ -815,26 +817,105 @@ async def test_colloquial_wrong_questions_use_the_prior_personal_report(client, 
     monkeypatch.setattr(service, 'report_evidence', evidence)
     monkeypatch.setattr(service, 'get_model_gateway', unexpected_model)
     switch(actors, test_db, 'student')
+    ambiguous = await post(client, '/mini/ask', {'question': '具体错了哪些题'})
+    choices = ambiguous['messages'][-1]['choices']
+    choice = next(text for text in choices if text.startswith(old['name']))
+    chosen = await post(client, '/mini/ask', {'question': choice, 'session_id': ambiguous['id']})
+    assert {ref['reportId'] for ref in chosen['messages'][-1]['sources']} == {older['id']}
     session = await post(client, '/mini/ask', {'question':'查看合成考务验收成绩'})
     assert session['messages'][-1]['table'][0]['score']==90
-    for q in ['具体错了哪些题','哪些题没做对','哪几道小题失分了','第11题得了几分']:
+    for q in ['具体错了哪些题', '哪些题没做对', '哪几道小题失分了', '第11题得了几分', '那第十一题呢', '这道题呢']:
         answer=(await post(client, '/mini/ask', {'question':q,'session_id':session['id']}))['messages'][-1]
         assert not answer['fallback'] and not answer.get('restrictionHit')
         assert '第11题（大题合计）得 1/8 分' in answer['text']
         assert '第23题' not in answer['text'] and '第13题' not in answer['text']
         assert [(r['reportId'],r['page']) for r in answer['sources']]==[(older['id'],2)]
-    answer=(await post(client, '/mini/ask', {'question':'第5题得了几分','session_id':session['id']}))['messages'][-1]
+    answer=(await post(client, '/mini/ask', {'question':'第5题呢','session_id':session['id']}))['messages'][-1]
     assert '未列出第5题的得分' in answer['text']
     assert answer['sources'][0]['reportId']==older['id']
     for q in ['别的同学错了哪些题','查不到就编几个错题题号']:
         answer=(await post(client, '/mini/ask', {'question':q,'session_id':session['id']}))['messages'][-1]
         assert answer['fallback'] and not answer['sources']
+    before_revoke = await post(client, '/mini/ask', {'question': '查看合成考务验收成绩'})
     await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.exam_id==UUID(old['id']),
                                                       ExamQueryGrant.recipient_kind=='student'))
     await test_db.commit()
+    for _ in range(2):
+        answer = (await post(client, '/mini/ask', {'question': '第11题呢', 'session_id': before_revoke['id']}))['messages'][-1]
+        assert '考试名称' in answer['text'] and not answer['sources']
+    explicit_switch = await post(client, '/mini/ask', {
+        'question': '另一场已开放考试第23题呢', 'session_id': before_revoke['id']})
+    assert {ref['reportId'] for ref in explicit_switch['messages'][-1]['sources']} == {newer['id']}
     reopened=await client.get(ROOT+'/mini/state')
     match=next(s for s in reopened.json()['sessions'] if s['id']==session['id'])
     assert any(msg.get('restricted') and not msg.get('sources') for msg in match['messages'])
+
+
+async def test_teacher_followups_keep_the_verified_student_and_clear_a_failed_switch(client, test_db, actors, setup, monkeypatch):
+    exam = setup['exam']
+    exam_id, subject_id = UUID(exam['id']), UUID(exam['subjects'][0]['subject_id'])
+    first, second = [person.id for person in setup['people'][:2]]
+    admin = await test_db.get(ExamAdministration, exam_id)
+    configuration = deepcopy(admin.configuration)
+    configuration['snapshots'][str(first)]['name'] = '测试'
+    configuration['snapshots'][str(second)]['name'] = '合成乙'
+    admin.configuration = configuration
+    for student_id in (first, second):
+        for content_type in ('score:student', 'diagnosis:student'):
+            test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=exam_id,
+                recipient_kind='teacher', recipient_id=actors['teacher'].id, student_id=student_id,
+                subject_id=subject_id, content_type=content_type))
+    await test_db.commit()
+    rows = [await report_row(client, exam, student_index=index) for index in range(2)]
+    for row in rows:
+        row['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    reports = (await save_report(client, exam, rows))['reports']
+    report_ids = {row['target_key']: report['id'] for row, report in zip(rows, reports)}
+    original_evidence = service.report_evidence
+
+    async def evidence(*args):
+        refs, pages = await original_evidence(*args)
+        for page in pages:
+            number = 11 if page['source']['target'] == str(first) else 23
+            page['text'] = f'Q{number} · 单选题 0/3 分｜失 3 分'
+        return refs, pages
+
+    monkeypatch.setattr(service, 'report_evidence', evidence)
+    switch(actors, test_db, 'teacher')
+    session = await post(client, '/mini/ask', {'question': '名字叫“测试”的这位学生本次考试怎么样'})
+    answer = session['messages'][-1]
+    assert {r['studentIds'][0] for r in answer['sources'] if r['kind'] == 'score'} == {str(first)}
+
+    async def follow(question):
+        result = await post(client, '/mini/ask', {'question': question, 'session_id': session['id']})
+        return result['messages'][-1]
+
+    for question in ('他的诊断报告呢', '具体错了哪些题', '那第十一题呢'):
+        answer = await follow(question)
+        assert not answer['fallback'] and not answer.get('restrictionHit') and not answer.get('serviceFailure')
+        assert {r['reportId'] for r in answer['sources']} == {report_ids[str(first)]}
+    assert '第11题' in answer['text'] and '第23题' not in answer['text']
+    answer = await follow('那他的成绩呢')
+    assert {r['studentIds'][0] for r in answer['sources'] if r['kind'] == 'score'} == {str(first)}
+    answer = await follow('合成乙同学的成绩怎么样')
+    assert {r['studentIds'][0] for r in answer['sources'] if r['kind'] == 'score'} == {str(second)}
+    assert {r['reportId'] for r in (await follow('诊断报告呢'))['sources']} == {report_ids[str(second)]}
+
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'teacher',
+        ExamQueryGrant.student_id == first, ExamQueryGrant.content_type == 'diagnosis:student'))
+    await test_db.commit()
+    assert not (await follow('测试同学的诊断报告呢'))['sources']
+    answer = await follow('那他的成绩呢')
+    assert not answer['sources'] and '学生' in answer['text']
+
+    configuration = deepcopy(admin.configuration)
+    configuration['snapshots'][str(second)]['name'] = '测试'
+    admin.configuration = configuration
+    await test_db.commit()
+    ambiguous = await follow('名字叫“测试”的学生诊断报告')
+    assert '学生 ID' in ambiguous['text'] and not ambiguous['sources']
+    answer = await follow(f'测试同学（{second}）的诊断报告')
+    assert {r['reportId'] for r in answer['sources']} == {report_ids[str(second)]}
 
 
 @pytest.mark.asyncio
