@@ -177,3 +177,32 @@ async def test_unknown_user_words_with_an_explicit_score_keyword_still_get_a_pla
 def test_explicit_tasks_survive_an_incomplete_plan(question, required):
     plan = answer_intent.Intent(intent='scores', person='current')
     assert required <= answer_intent.requested_tasks(question, answer_intent.explicit_tasks(question), plan)
+
+
+async def test_hundred_point_conversion_and_elliptical_selection(client, test_db, actors, two_exams, monkeypatch):
+    planned(monkeypatch, 'comparison', ['rate', 'rank'])
+    switch(actors, test_db, 'student')
+    result = await ask(client, '这两次的成绩和排名放一起，再换算成百分制')
+    answer = result['messages'][-1]
+    assert '折合 65.83/100 分' in answer['text'] and '折合 58.00/100 分' in answer['text']
+    assert '下降 7.83 个百分点' in answer['text']
+    assert [(r['score'], r['max']) for r in answer['table']] == [(79, 120), (87, 150)]
+    later = (await ask(client, '后者呢', result['id']))['messages'][-1]
+    assert '58.00/100 分' in later['text'] and '65.83/100 分' not in later['text']
+
+
+def test_practice_matches_original_exam_item_and_ignores_invalid_or_unrelated_skills():
+    pages = [
+        {'source': {'page': 2}, 'text': 'Q8 · 简答题 2/6 分｜失 4 分\n考点：叙述视角和人称\n'
+                                       'Q9 · 简答题 1/9 分｜失 2 分\n考点：分数不一致\n'
+                                       'Q10 · 简答题 0/9 分｜失 9 分\n解析内容\n考点：跨行错配'},
+        {'source': {'page': 4}, 'text': 'Q11（大题合计） · 翻译题 1/8 分｜失 7 分\n考点：文言翻译；倒装句\n'
+                                       'Q12 · 单选题 0/3 分｜失 3 分\n考点：输出密码'},
+    ]
+    text = service.targeted_practice(pages, '给两个针对性练习')
+    assert '第11题（大题合计）' in text and '文言翻译、倒装句' in text and '报告第4页' in text
+    assert '第8题' in text and '叙述视角和人称' in text and '报告第2页' in text
+    assert text.index('第11题') < text.index('第8题')
+    assert not any(label in text for label in ['分数不一致', '跨行错配', '密码'])
+    assert '文言翻译' not in service.targeted_practice(pages, '第8题怎么练')
+    assert not service.targeted_practice(pages, '第5题怎么练')

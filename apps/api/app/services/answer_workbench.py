@@ -1,6 +1,7 @@
 """r92 workflows. All data reads are evaluated as the question owner, including trials."""
 from copy import deepcopy
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import combinations, islice
@@ -876,7 +877,13 @@ def select_exam_range(request, query, metadata, named, context):
     return [e for e in reversed(metadata) if e['id'] in ids], None
 
 
-def compare_scores(rows, exam_count, *, ranks=False):
+def rate_label(rate, hundred_point):
+    rounded = rate.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    label = f'得分率 {rounded:.2f}%'
+    return label + f'（折合 {rounded:.2f}/100 分）' if hundred_point else label
+
+
+def compare_scores(rows, exam_count, *, ranks=False, hundred_point=False):
     """Only compare records for the same subject and scope. Never infer ranks from marks."""
     by_subject = defaultdict(list)
     for row in rows:
@@ -892,7 +899,7 @@ def compare_scores(rows, exam_count, *, ranks=False):
             if maximum > 0:
                 rate = score * 100 / maximum
                 rates.append(rate)
-                line += f'，得分率 {rate:.2f}%'
+                line += '，' + rate_label(rate, hundred_point)
             if ranks:
                 for key, rank_label in [('class_rank', '班级'), ('grade_rank', '年级')]:
                     if row[key] is not None:
@@ -924,10 +931,10 @@ def compare_scores(rows, exam_count, *, ranks=False):
     return '\n'.join(lines)
 
 
-def score_facts(rows, tasks, exam_count):
+def score_facts(rows, tasks, exam_count, *, hundred_point=False):
     """Compute requested numeric answers exclusively from the authorized grade records."""
     if exam_count > 1:
-        comparison = compare_scores(rows, exam_count, ranks='rank' in tasks)
+        comparison = compare_scores(rows, exam_count, ranks='rank' in tasks, hundred_point=hundred_point)
         if 'rank' in tasks:
             for key, label in [('class_rank', '班级'), ('grade_rank', '年级')]:
                 if all(row[key] is None for row in rows) and any(row['class_rank'] or row['grade_rank'] for row in rows):
@@ -950,7 +957,7 @@ def score_facts(rows, tasks, exam_count):
                 if row['full_score'] > 0:
                     rate = Decimal(str(row['score'])) * 100 / Decimal(str(row['full_score']))
                     rates[subject] = rate
-                    parts.append(f'得分率 {rate:.2f}%')
+                    parts.append(rate_label(rate, hundred_point))
                 else:
                     parts.append('满分缺失，无法计算得分率')
             if 'rank' in tasks:
@@ -1102,27 +1109,77 @@ def question_sections(pages, numbers):
     return sections
 
 
-def report_question_scores(pages, question, exam, subject):
-    """Read explicit question headings from one authorized personal report."""
-    wanted = question_numbers(question)
+@dataclass(frozen=True)
+class ReportItem:
+    number: int
+    part: int
+    score: Decimal
+    full: Decimal
+    loss: Decimal
+    total: bool
+    skill: str
+    source: dict = field(compare=False)
+
+    @property
+    def title(self):
+        suffix = f'（{self.part}）' if self.part else '（大题合计）' if self.total else ''
+        return f'第{self.number}题' + suffix
+
+
+def verified_items(pages, wanted):
+    """Bind a labelled skill only to the preceding verified question on that page."""
     items, ambiguous = {}, set()
     for page in pages:
-        ref = page['source']
-        for line in unicodedata.normalize('NFKC', page['text']).splitlines():
-            match = REPORT_QUESTION_SCORE.fullmatch(line.strip())
+        lines = [s.strip() for s in unicodedata.normalize('NFKC', page['text']).splitlines() if s.strip()]
+        for index, line in enumerate(lines):
+            match = REPORT_QUESTION_SCORE.fullmatch(line)
             if not match:
                 continue
             number, part = int(match['number']), int(match['part'] or 0)
             score, full, loss = (Decimal(match[key]) for key in ('score', 'full', 'loss'))
             if not number or full <= score or full - score != loss or (wanted and number not in wanted):
                 continue
+            skill = ''
+            if index + 1 < len(lines):
+                tag = re.fullmatch(r'(?:考点|知识点)\s*:\s*([\u4e00-\u9fff、，,;·（）() \-]{2,65})', lines[index + 1])
+                if tag and safe_excerpt(tag[1]):
+                    skill = re.sub(r'\s*;\s*', '、', tag[1])
             key = (number, part)
-            row = (score, full, loss, bool(match['total']))
-            if key in items and items[key][0] != row:
+            row = ReportItem(number, part, score, full, loss, bool(match['total']), skill, page['source'])
+            if key in items and items[key] != row:
                 ambiguous.add(key)
             else:
-                items.setdefault(key, (row, ref))
-    rows = [(key, *value) for key, value in sorted(items.items()) if key not in ambiguous]
+                items.setdefault(key, row)
+    return [value for key, value in sorted(items.items()) if key not in ambiguous]
+
+
+def targeted_practice(pages, query):
+    """Prefer recoverable marks and a distinct focus for each requested practice item."""
+    requested = re.search(r'([一二两三四五1-5])\s*(?:条|道|个|项|组)(?:针对性)?(?:练习|训练|建议|复习)', query)
+    count = 1
+    if requested:
+        raw = requested[1].replace('两', '二')
+        count = int(raw) if raw.isdigit() else CHINESE_DIGITS.index(raw)
+    ranked = sorted(verified_items(pages, question_numbers(query)), key=lambda item: -item.loss)
+    tasks, seen = [], set()
+    for item in ranked:
+        if not item.skill or item.skill in seen:
+            continue
+        seen.add(item.skill)
+        tasks.append(f'重做{item.title}，重点练「{item.skill}」（失 {item.loss:g} 分，报告第{item.source["page"]}页）。')
+        if len(tasks) == count:
+            break
+    if not tasks:
+        return ''
+    if len(tasks) < count:
+        tasks.append(f'这份复盘中能核对到的不同考点练习有 {len(tasks)} 项。')
+    return '\n'.join(tasks) + '\n先独立作答，标出每一步的依据，再用一道同考点的新题自测。'
+
+
+def report_question_scores(pages, question, exam, subject):
+    """Read explicit question headings from one authorized personal report."""
+    wanted = question_numbers(question)
+    rows = verified_items(pages, wanted)
     if not rows:
         message = '这份报告暂时没有可直接核对的逐题得分明细。可点下方来源查看原报告。'
         if wanted:
@@ -1131,11 +1188,11 @@ def report_question_scores(pages, question, exam, subject):
         return message, [pages[0]['source']]
     refs = {}
     lines = [f'「{exam}」{subject}报告的重点错题复盘']
-    for (number, part), (score, full, loss, total), ref in rows[:30]:
-        title = f'第{number}题' + (f'（{part}）' if part else '（大题合计）' if total else '')
-        lines.append(f'{title}得 {score:g}/{full:g} 分，失 {loss:g} 分（第{ref["page"]}页）。')
-        refs[ref['page']] = ref
-    if wanted - {key[0] for key, _, _ in rows}:
+    for item in rows[:30]:
+        page = item.source['page']
+        lines.append(f'{item.title}得 {item.score:g}/{item.full:g} 分，失 {item.loss:g} 分（第{page}页）。')
+        refs[page] = item.source
+    if wanted - {item.number for item in rows}:
         lines.append('报告的重点复盘未列出其余所问题号。')
     if len(rows) > 30:
         lines.append('以上列出 30 条，可在报告中查看其余题目。')
@@ -1435,7 +1492,9 @@ async def report_parts(reports, pages, tasks, query, prompt, exams):
             if found:
                 parts[index, 'diagnosis'] = summary
         if 'study' in remaining:
-            tips = study_tips(evidence, '一条复习建议')
+            tips = targeted_practice(evidence, query) if report.report_type == 'student' else ''
+            if not tips and not numbers:
+                tips = study_tips(evidence, '一条复习建议')
             if tips:
                 parts[index, 'study'] = tips.removeprefix('报告中的学习建议\n')
         missing = {task for task in remaining if (index, task) not in parts}
@@ -1585,7 +1644,10 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
                     or (question_detail_query(query) and len(local_tasks) <= 1)
                     or (report_query_topic(query) and re.search('阅读与鉴赏|语言文字运用|现代文阅读|古诗文阅读', query)
                         and re.search('几分|多少分|得分', query) and not request))
-    if not direct_route and answer_intent.needs_planning(query, local_tasks, explicit_topic, request, context):
+    cross_subject = len({name for name in subject_names if name in query}) >= 2 and re.search(
+        r'比|差距|强弱|高低|更好|更差', query)
+    if not direct_route and (cross_subject or answer_intent.needs_planning(
+            query, local_tasks, explicit_topic, request, context)):
         # Never let a model select a student, school, exam, grant, report or SQL fragment.
         scrubbed = answer_intent.anonymize(query, info, exam_snapshots)
         decision = await answer_intent.classify(get_model_gateway, scrubbed, info['role'], context,
@@ -1632,6 +1694,11 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
     if explicit_topic == 'account' and not (scope_question or exam_scope_question):
         return question_guide(limits, info['role'], help_only=True)
     tasks = answer_intent.requested_tasks(query, local_tasks, decision)
+    if cross_subject:
+        tasks = tasks | {'subjects'}
+        if named_count <= 1 and not re.search(r'上次|之前|上一次|[两二三四五六七八九十几\d][场次回]|历次|每次', query):
+            tasks = tasks - {'comparison'}
+            request = answer_intent.ExamRequest('latest') if re.search('最近|最新', query) else None
     if (not full_scope and not scope_question and not exam_scope_question
             and any(answer_intent.TASK_TOPICS[task] not in limits['topics'] for task in tasks)):
         return boundary_answer(limits, '该主题当前未开放回答')
@@ -1756,6 +1823,8 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
             return {**clarify('请说明要查询的学生、年级班级或全校范围。', 'student', query, selected), **annotations}
     if (short_subject or (request and request.scope in ('relative', 'positions') and not tasks)) and context and context.get('sources') and continuing_object:
         tasks = frozenset(task for task in context.get('tasks', []) if task in answer_intent.TASK_TOPICS)
+        if short_subject and 'subjects' in tasks:
+            tasks = (tasks - {'subjects'}) | {'rate'}
         if len(selected) == 1:
             tasks = tasks - {'comparison'}
         if any(answer_intent.TASK_TOPICS[t] not in limits['topics'] for t in tasks):
@@ -1778,6 +1847,9 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
         return {**refusal(message, fallback=False), **annotations}
     score_tasks = tasks & answer_intent.SCORE_TASKS
     report_tasks = tasks & answer_intent.REPORT_TASKS
+    hundred_point = bool(re.search('百分制|换算成百分|折合百分|折合成百分|换成百分|换算成100分', query))
+    if 'rate' in tasks and (short_subject or (request and request.scope == 'relative')):
+        hundred_point = hundred_point or bool(context and context.get('hundredPoint'))
     if score_tasks and report_tasks:
         report_topic = None
     elif report_tasks and report_tasks != {'study'}:
@@ -1983,7 +2055,13 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
         r'(?:请|帮我|我想|我|在|查询|查看|看看|的|本次|这次|上次|最近|最新|考试|各科|所有科目|\s)*成绩[。？?！! ]*', query)
         or same_exams and (short_subject or re.fullmatch(SCORE_FOLLOWUP, query)))
     overview_query = has_summary and re.search(r'怎么样|考得怎样|考得如何|表现如何|概况|小结|薄弱点|诊断报告说明什么', query)
-    tips = study_tips(report_text, query + focus) if want_report and not config.get('testStage') else ''
+    tips = ''
+    if not config.get('testStage') and not grouped_reports:
+        if ('study' in tasks and len(candidates) == 1 and candidates[0].report_type == 'student'
+                and not re.search('计划|针对阅读|针对写作|制定|作文|详细分析|原因', query)):
+            tips = targeted_practice(report_text, query)
+        if not tips and want_report:
+            tips = study_tips(report_text, query + focus)
     module_scores, module_refs = report_score_items(report_text, query) if want_report and not config.get('testStage') else ('', [])
     direct = report_lookup or list_question_scores or (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
         r'对比|比较|趋势|分步|排名|名次|第\s*\d+\s*题|为什么|具体分析|详细分析|原因', query)
@@ -1999,7 +2077,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
                                              score_tasks & {'rank', 'rate', 'subjects'}):
         blocks = []
         if raw_data:
-            blocks.append(score_facts(raw_data, tasks, len(selected)))
+            blocks.append(score_facts(raw_data, tasks, len(selected), hundred_point=hundred_point))
         if grouped_reports:
             safe_query = answer_intent.anonymize(query, info, snapshots_by_exam)
             blocks.append(await report_parts(candidates, report_text, report_tasks, safe_query, prompt_text, selected))
@@ -2060,7 +2138,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
     return {**refusal(text, fallback=False), **annotations, 'sources': refs, 'table': table or None,
         'context': {'examIds': exam_ids, 'recentExamIds': recent_ids, 'sequence': sequence,
                     'scopeQuery': query, 'sources': refs,
-                    'tasks': sorted(tasks),
+                    'tasks': sorted(tasks), 'hundredPoint': hundred_point,
                     'subjectIds': sorted(subject_ids), 'reportTopic': report_topic, 'comparison': explicit_comparison,
                     'questionNumbers': sorted(question_numbers(query)) if individual_questions or tasks & answer_intent.ITEM_TASKS else []}}
 
