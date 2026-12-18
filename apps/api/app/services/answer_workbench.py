@@ -1130,7 +1130,13 @@ async def model_completion(gateway, messages, *, timeout, max_tokens, disable_th
     return reply, not reply
 
 
-async def workbench_model_answer(system, question, allowed_metrics, *, has_evidence, report_analysis, trial):
+def supported_summary(answer, allowed_metrics, pages):
+    cited = {int(n) for n in re.findall(r'第\s*([0-9]{1,3})\s*页', unicodedata.normalize('NFKC', answer))}
+    return bool(cited) and cited <= pages and not metrics(answer) - allowed_metrics
+
+
+async def workbench_model_answer(system, question, allowed_metrics, *, has_evidence, report_analysis, trial,
+                                 summary_pages=None):
     try:
         gateway = get_model_gateway()
     except Exception as exc:
@@ -1141,6 +1147,19 @@ async def workbench_model_answer(system, question, allowed_metrics, *, has_evide
     total_seconds = MODEL_PRIMARY_TIMEOUT + (MODEL_RETRY_TIMEOUT if quick_retry else 0)
     started = time.monotonic()
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
+    if quick_retry and summary_pages:
+        # Two bounded attempts. Extract from one report first and use high reasoning if verification fails.
+        prompt = question + '\n请用简短中文概括报告中直接支持的内容。每个结论用“第X页”标明出处，X 用数字，不能虚构页码。'
+        messages[1]['content'] = prompt
+        summary, can_retry = await model_completion(gateway, messages, timeout=6, max_tokens=1200,
+                                                   disable_thinking=True)
+        if supported_summary(summary, allowed_metrics, summary_pages):
+            return summary
+        if not summary and not can_retry:
+            return ''
+        detailed, _ = await model_completion(gateway, messages, timeout=MODEL_PRIMARY_TIMEOUT,
+                                             max_tokens=HY4_FLASH_MAX_TOKENS)
+        return detailed if supported_summary(detailed, allowed_metrics, summary_pages) else ''
     answer, can_retry = await model_completion(gateway, messages, timeout=MODEL_PRIMARY_TIMEOUT,
         max_tokens=HY4_FLASH_MAX_TOKENS if hy4_flash else 7000)
     verify_report_text = bool(answer and metrics(answer) - allowed_metrics and report_analysis and not trial)
@@ -1556,8 +1575,12 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
         model_question = question_text
         if inferred or continuation or uses_prior_item or pending:
             model_question = answer_intent.anonymize(query, info, snapshots_by_exam) + '\n' + focus
+        summary_pages = None
+        if (focus and len(query) <= 60 and len({p['source']['reportId'] for p in report_text}) == 1
+                and not explicit_comparison and not re.search(r'深度|详细分析|逐项|逐题|设计|制定|对比|推理', query)):
+            summary_pages = {p['source']['page'] for p in excerpts}
         text = await workbench_model_answer(system, model_question, allowed_metrics, has_evidence=bool(report_text or table),
-            report_analysis=want_report, trial=bool(config.get('testStage')))
+            report_analysis=want_report, trial=bool(config.get('testStage')), summary_pages=summary_pages)
     model_failed = not direct and not text
     if model_failed:
         if config.get('testStage') or not (report_text or table):

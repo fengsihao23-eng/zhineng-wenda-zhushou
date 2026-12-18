@@ -871,7 +871,7 @@ async def test_unfamiliar_phrasing_uses_only_authorized_evidence_and_the_current
     routes, calls = [], []
 
     async def respond(**kwargs):
-        if kwargs.get('disable_thinking'):
+        if kwargs['max_tokens'] == 128:
             routes.append(kwargs)
             q = json.loads(kwargs['messages'][1]['content'])['question']
             return SimpleNamespace(content=json.dumps({'intent': labels[q], 'person': 'current'}))
@@ -895,7 +895,8 @@ async def test_unfamiliar_phrasing_uses_only_authorized_evidence_and_the_current
     assert routes[0]['timeout'] <= 4 and routes[0]['max_tokens'] <= 150
     assert '移项' not in str(routes[0]) and report['id'] not in str(routes[0])
     assert '移项' in calls[0]['messages'][0]['content']
-    assert '薄弱点' in calls[0]['messages'][1]['content'] and calls[0]['max_tokens'] == 12000
+    assert '薄弱点' in calls[0]['messages'][1]['content'] and calls[0]['disable_thinking']
+    assert calls[0]['timeout'] <= 6 and calls[0]['max_tokens'] == 1200
     answer = await follow('这次都栽在哪几道上了')
     assert '第11题' in answer['text'] and '第12题' in answer['text'] and len(calls) == 1
     assert '题号' in (await follow('这道为啥丢这么多'))['text']
@@ -912,6 +913,22 @@ async def test_unfamiliar_phrasing_uses_only_authorized_evidence_and_the_current
     assert len(calls) == 3
     answer = await follow('我咋学能更有用')
     assert not answer['fallback'] and '复习建议' in calls[-1]['messages'][1]['content']
+
+
+@pytest.mark.parametrize('bad', ['请核对第8页。', '本次得分199分，见第2页。', '没有页码。'])
+async def test_single_report_summary_verifies_facts_before_display(monkeypatch, bad):
+    calls = []
+
+    async def complete(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(content=bad if len(calls) == 1 else '报告第2页建议练习方程。')
+
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=complete, supports_thinking_toggle=True))
+    answer = await service.workbench_model_answer('学情助手', '我哪块最该补', {(90, '分')}, has_evidence=True,
+        report_analysis=True, trial=False, summary_pages={2})
+    assert answer == '报告第2页建议练习方程。'
+    assert [c.get('disable_thinking', False) for c in calls] == [True, False]
+    assert sum(c['timeout'] for c in calls) <= 38
 
 
 async def test_intent_boundaries_apply_before_and_after_inference(client, test_db, actors, setup, monkeypatch):
