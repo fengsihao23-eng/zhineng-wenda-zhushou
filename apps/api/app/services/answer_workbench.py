@@ -1149,8 +1149,10 @@ async def workbench_model_answer(system, question, allowed_metrics, *, has_evide
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': question}]
     if quick_retry and summary_pages:
         # Two bounded attempts. Extract from one report first and use high reasoning if verification fails.
-        prompt = question + '\n请用简短中文概括报告中直接支持的内容。每个结论用“第X页”标明出处，X 用数字，不能虚构页码。'
-        messages[1]['content'] = prompt
+        messages[1]['content'] = question + (
+            '\n本次只提取这份报告中有明确依据的定性结论。用一两句说明关键问题和一个具体练习方法。'
+            '省略所有分数、比例、排名和人数。只用数字标注题号和实际来源页码，格式为“第X页”。'
+            '如果资料缺少具体作答或错因，请说明缺少的依据，避免猜测。')
         summary, can_retry = await model_completion(gateway, messages, timeout=6, max_tokens=1200,
                                                    disable_thinking=True)
         if supported_summary(summary, allowed_metrics, summary_pages):
@@ -1577,7 +1579,7 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None, 
             model_question = answer_intent.anonymize(query, info, snapshots_by_exam) + '\n' + focus
         summary_pages = None
         if (focus and len(query) <= 60 and len({p['source']['reportId'] for p in report_text}) == 1
-                and not explicit_comparison and not re.search(r'深度|详细分析|逐项|逐题|设计|制定|对比|推理', query)):
+                and not explicit_comparison and not re.search(r'深度|详细分析|逐项|逐题|设计|制定|对比|推理|几分|多少分|分数|排名|名次|得分率', query)):
             summary_pages = {p['source']['page'] for p in excerpts}
         text = await workbench_model_answer(system, model_question, allowed_metrics, has_evidence=bool(report_text or table),
             report_analysis=want_report, trial=bool(config.get('testStage')), summary_pages=summary_pages)
