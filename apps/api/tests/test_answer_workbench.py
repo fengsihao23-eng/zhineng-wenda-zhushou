@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from uuid import uuid4, UUID
 import pytest
 from sqlalchemy import select, func, delete
-from app.db.models import User, TeacherProfile, Exam, ExamAdministration, ExamQueryGrant, ManagedReport, ReportFile
+from app.db.models import (User, TeacherProfile, Exam, ExamAdministration, ExamQueryGrant, ManagedReport,
+                           ReportFile, StudentSubjectScore)
 from app.db.models.answer_workbench import AnswerScope, AnswerSession, AnswerTicket, AnswerTrial
 from app.services import answer_workbench as service
 from test_education_workbench import actors  # noqa: F401
@@ -267,6 +268,170 @@ async def test_latest_exam_uses_creation_time_when_exam_dates_match(client, test
     answer = (await post(client, '/mini/ask', {'question':'我这次考试各科成绩怎么样？'}))['messages'][-1]
     assert not answer['fallback']
     assert {ref['examId'] for ref in answer['sources']} == {new['id']}
+
+
+async def comparison_exam(client, test_db, actors, setup, title, day, score, maximum):
+    body = {**exam_draft(setup['people']), 'name': title, 'exam_date': f'2026-12-{day:02}'}
+    body['subjects'][1]['full_score'] = maximum
+    preview = await post_exam(client, '/preview', body)
+    exam = await post_exam(client, '', {**body, 'preview_hash': preview['preview_hash']})
+    exam, _, _ = await import_score(client, exam, subject_index=1)
+    student = actors['student'].id
+    exam_id = UUID(exam['id'])
+    subject = UUID(exam['subjects'][1]['subject_id'])
+    result = await test_db.scalar(select(StudentSubjectScore).where(StudentSubjectScore.exam_id == exam_id,
+        StudentSubjectScore.subject_id == subject, StudentSubjectScore.student_id == student))
+    result.score = score
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=exam_id, recipient_kind='student',
+        recipient_id=student, student_id=student, subject_id=subject, content_type='student'))
+    await test_db.commit()
+    return exam
+
+
+@pytest.fixture
+async def two_exams(client, test_db, actors, setup):
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_kind == 'student'))
+    old = await comparison_exam(client, test_db, actors, setup, '测试_语文_初高中衔接适应考试', 15, 79, 120)
+    new = await comparison_exam(client, test_db, actors, setup, '测试_语文_练习（一）', 16, 87, 150)
+    return old, new
+
+
+async def test_exam_list_to_comparison_and_old_choice(client, test_db, actors, two_exams, monkeypatch):
+    old, new = two_exams
+    switch(actors, test_db, 'student')
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: pytest.fail('score comparisons must use the score rows'))
+    session = await post(client, '/mini/ask', {'question': '我能查到哪些考试成绩'})
+    question = '帮我分别对比下这两场考试的成绩'
+    for query in (question, new['name'] + ' ' + question, '哪次考得更好？', '这次和上次比进步了吗',
+                  '最近两次的语文成绩', '语文呢', new['name'] + '和' + old['name'] + '比一下'):
+        response = await post(client, '/mini/ask', {'question': query, 'session_id': session['id']})
+        answer = response['messages'][-1]
+        assert not answer['fallback'] and not answer.get('choices') and not answer.get('serviceFailure'), query
+        assert [(r['exam'], r['score'], r['max']) for r in answer['table']] == [
+            (old['name'], 79, 120), (new['name'], 87, 150)]
+        assert {(r['examId'], r['kind']) for r in answer['sources']} == {(old['id'], 'score'), (new['id'], 'score')}
+        assert all(value in answer['text'] for value in ('79/120', '87/150', '65.83%', '58.00%', '提高 8 分', '下降 7.83 个百分点'))
+    for prefix in ('', new['name']+' ', old['name']+' '):
+        standalone = await post(client, '/mini/ask', {'question': prefix + question})
+        assert len(standalone['messages'][-1]['table']) == 2
+    single = await post(client, '/mini/ask', {'question': '这次考试成绩', 'session_id': session['id']})
+    assert {r['examId'] for r in single['messages'][-1]['sources']} == {new['id']}
+
+
+async def test_comparison_scope_with_three_exams_clarification_and_revocation(client, test_db, actors, setup, two_exams):
+    old, new = two_exams
+    switch(actors, test_db, 'student')
+    listed = await post(client, '/mini/ask', {'question': '我能查到哪些考试成绩'})
+    switch(actors, test_db, 'admin')
+    third = await comparison_exam(client, test_db, actors, setup, '语文期末', 17, 92, 150)
+    switch(actors, test_db, 'student')
+    question = '帮我对比这两场成绩'
+    previous = await post(client, '/mini/ask', {'question': question, 'session_id': listed['id']})
+    assert {s['examId'] for s in previous['messages'][-1]['sources']} == {old['id'], new['id']}
+    pending = await post(client, '/mini/ask', {'question': question})
+    prompt = pending['messages'][-1]
+    assert '哪两场' in prompt['text'] and prompt['choices'] and not prompt['sources']
+    chosen = await post(client, '/mini/ask', {'session_id': pending['id'], 'question': prompt['choices'][0]})
+    assert len({ref['examId'] for ref in chosen['messages'][-1]['sources']}) == 2
+    first = await post(client, '/mini/ask', {'question': new['name'] + ' ' + question})
+    assert '另一场' in first['messages'][-1]['text'] and not first['messages'][-1]['sources']
+    second = await post(client, '/mini/ask', {'session_id': first['id'], 'question': old['name']})
+    assert {s['examId'] for s in second['messages'][-1]['sources']} == {old['id'], new['id']}
+    recent = await post(client, '/mini/ask', {'question': '最近两次成绩变化怎么样'})
+    assert {s['examId'] for s in recent['messages'][-1]['sources']} == {new['id'], third['id']}
+    assert '提高 5 分' in recent['messages'][-1]['text']
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.exam_id == UUID(new['id'])))
+    await test_db.commit()
+    stale = await post(client, '/mini/ask', {'session_id': second['id'], 'question': question})
+    assert not stale['messages'][-1]['sources'] and stale['messages'][-3]['restricted']
+    denied = await post(client, '/mini/ask', {'question': old['name'] + '和' + new['name'] + '成绩对比'})
+    assert not denied['messages'][-1]['sources']
+
+
+async def test_comparison_follows_list_positions_new_subject_and_inferred_intent(client, test_db, actors, setup,
+                                                                               two_exams, monkeypatch):
+    old, new = two_exams
+    third = await comparison_exam(client, test_db, actors, setup, '后续练习', 17, 93, 150)
+    for exam in two_exams:
+        await import_score(client, exam, subject_index=0)
+        test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=UUID(exam['id']), recipient_kind='student',
+            recipient_id=actors['student'].id, student_id=actors['student'].id,
+            subject_id=UUID(exam['subjects'][0]['subject_id']), content_type='student'))
+        await test_db.commit()
+    calls = []
+
+    async def route(**kwargs):
+        calls.append(json.loads(kwargs['messages'][1]['content']))
+        return SimpleNamespace(content='{"intent":"comparison","person":"current","scope":"listed"}')
+
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: SimpleNamespace(chat=route))
+    switch(actors, test_db, 'student')
+    listed = await post(client, '/mini/ask', {'question': '我能查到哪些考试成绩'})
+
+    async def ask(question):
+        result = await post(client, '/mini/ask', {'question': question, 'session_id': listed['id']})
+        return result['messages'][-1]
+
+    answer = await ask('第二场和第三场的语文比一比')
+    assert [r['examId'] for r in answer['sources']] == [old['id'], new['id']]
+    answer = await ask('数学呢')
+    assert [r['score'] for r in answer['table']] == [90, 90] and '持平' in answer['text']
+    assert all(r['subject'].endswith('数学') for r in answer['table'])
+    answer = await ask('放一块儿瞅瞅，哪回发挥好点')
+    assert [r['examId'] for r in answer['sources']] == [old['id'], new['id']]
+    assert len(calls) == 1 and calls[0]['previous']['examCount'] == 2
+    assert 'sources' not in str(calls) and old['id'] not in str(calls)
+    answer = await ask('最近三次语文成绩的趋势')
+    assert [r['examId'] for r in answer['sources']] == [old['id'], new['id'], third['id']]
+    assert '65.83%' in answer['text'] and '62.00%' in answer['text']
+
+
+async def test_comparison_requires_each_teacher_grant_for_same_person(client, test_db, actors, setup, two_exams):
+    student = actors['student'].id
+    teacher = actors['teacher'].id
+    for exam in two_exams:
+        for person in setup['people'][:2]:
+            test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=UUID(exam['id']), recipient_kind='teacher',
+                recipient_id=teacher, student_id=person.id, subject_id=UUID(exam['subjects'][1]['subject_id']),
+                content_type='score:student'))
+    await test_db.commit()
+    switch(actors, test_db, 'teacher')
+    question = f'对比{student}最近两次语文成绩'
+    session = await post(client, '/mini/ask', {'question': question})
+    for query in ('他两次考得怎么样', '最近两次的语文成绩'):
+        answer = (await post(client, '/mini/ask', {'question': query, 'session_id': session['id']}))['messages'][-1]
+        assert len(answer['sources']) == 2 and '下降 7.83 个百分点' in answer['text']
+        assert all(ref['studentIds'] == [str(student)] for ref in answer['sources'])
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.recipient_id == teacher,
+        ExamQueryGrant.exam_id == UUID(two_exams[0]['id']), ExamQueryGrant.student_id == student))
+    await test_db.commit()
+    answer = (await post(client, '/mini/ask', {'question': question}))['messages'][-1]
+    assert not answer['sources'] and not answer.get('table') and '授权' in answer['text']
+
+
+async def test_comparison_missing_grades_and_school_settings(client, test_db, actors, two_exams, monkeypatch):
+    switch(actors, test_db, 'student')
+    monkeypatch.setattr(service, 'get_model_gateway', lambda: pytest.fail('do not speculate about missing data'))
+    await test_db.execute(delete(StudentSubjectScore).where(StudentSubjectScore.exam_id == UUID(two_exams[0]['id'])))
+    await test_db.commit()
+    question = {'question': '帮我对比下这两次考试的成绩'}
+    result = await post(client, '/mini/ask', question)
+    answer = result['messages'][-1]
+    assert '缺少' in answer['text'] and not answer['sources'] and not answer.get('table')
+    row = await test_db.scalar(select(AnswerScope).where(AnswerScope.scope == 'limits'))
+    updated = deepcopy(row.body)
+    next(v for v in updated['versions'] if v['id'] == updated['activeId'])['topics'].remove('scores')
+    row.body = updated
+    await test_db.commit()
+    answer = (await post(client, '/mini/ask', question))['messages'][-1]
+    assert answer['restrictionHit'] and not answer['sources']
+
+
+def test_comparison_ranks_require_official_values_and_use_consistent_direction():
+    rows = [{'subject': '语文', 'exam': '甲', 'score': 85, 'full_score': 100, 'class_rank': 5, 'grade_rank': None},
+            {'subject': '语文', 'exam': '乙', 'score': 82.5, 'full_score': 100, 'class_rank': 2, 'grade_rank': None}]
+    result = service.compare_scores(rows, 2, ranks=True)
+    assert '成绩下降 2.5 分' in result and '班级排名上升 3 名' in result and '年级' not in result
 
 
 async def test_report_summary_and_truncated_completion_keep_checked_sources(client, test_db, actors, setup, monkeypatch):
