@@ -2,6 +2,7 @@
 from copy import deepcopy
 from collections import defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID, uuid4
 import json
 import logging
@@ -48,6 +49,18 @@ REPORT_LIST_QUERY = (r'(?:请帮我|请|帮我|我想)?\s*(?:查看|列出|查�
 SUBJECT_QUERY = r'语文|数学|英语|物理|化学|生物|政治|历史|地理|道德与法治|科学'
 DIAGNOSIS_QUERY = (r'(?:哪些|什么)(?:方面|地方)?(?:有)?问题|有什么不足|哪里(?:有问题|薄弱|没掌握|失分)|'
                    r'(?:哪些|什么)题(?:做)?错|(?:主要|容易)失分|失分(?:点|在哪|原因|多)|短板')
+QUESTION_LIST_QUERY = (
+    r'(?:错|做错|答错|没做对|没答对|失分|丢分|扣分)(?:了|的)?\s*(?:哪些|哪几|哪一|什么)\s*(?:道|个)?(?:小?题|题目)|'
+    r'(?:哪些|哪几|哪一|什么)\s*(?:道|个)?(?:小?题|题目)\s*(?:都)?(?:答错|做错|错|没做对|没答对|失分|丢分|扣分)|'
+    r'(?:错题|失分题|丢分题)(?:具体)?(?:有|是)?(?:哪些|哪几道|题号)'
+)
+QUESTION_NUMBERS = r'第\s*([0-9]{1,3})\s*题'
+REPORT_QUESTION_SCORE = re.compile(
+    r'Q\s*(?P<number>[0-9]{1,3})(?:\s*\((?P<part>[0-9]{1,2})\))?'
+    r'(?P<total>\s*\(大题合计\))?\s*[·•]\s*[\u4e00-\u9fff]{1,12}\s+'
+    r'(?P<score>[0-9]+(?:\.[0-9]+)?)\s*/\s*(?P<full>[0-9]+(?:\.[0-9]+)?)\s*分'
+    r'\s*\|\s*失\s*(?P<loss>[0-9]+(?:\.[0-9]+)?)\s*分', re.I,
+)
 THIS_EXAM = r'这次|本次|此次|这场|这一[次场]|本场'
 REFERRED_EXAM = THIS_EXAM + r'|那次|那场|刚才'
 EXAM_CHANGE = r'月考|期中|期末|最近|最新|另一|上[一场次回]|下[一场次回]'
@@ -439,6 +452,11 @@ def answer_topic(q, report_topic):
         ('account', '登录|账号|权限|开放设置|授权')] if re.search(pattern, q)), None)
 
 
+def question_detail_query(q):
+    return bool(re.search(QUESTION_LIST_QUERY, q) or
+                (re.search(QUESTION_NUMBERS, q) and re.search(r'得了(?:几|多少)分|得[几多]分|得分|满分|失分|扣分|多少分', q)))
+
+
 def report_query_topic(q, has_exam=False):
     if re.search('作文批改|批改作文|作文报告', q):
         return 'essay'
@@ -446,6 +464,8 @@ def report_query_topic(q, has_exam=False):
         return 'reports'
     if re.search('作文|批改', q):
         return 'essay'
+    if question_detail_query(q):
+        return 'reports'
     if re.search('报告|诊断|学情|薄弱', q):
         return 'reports'
     if re.search(DIAGNOSIS_QUERY, q) and (has_exam or re.search(SUBJECT_QUERY + '|考试|测验', q)):
@@ -460,7 +480,9 @@ def restriction(q, limits, topic):
     prohib = limits.get('prohibitions', [])
     if 'privacy' in prohib and re.search('密码|口令|密钥|手机号|手机号码|身份证|家庭住址', q) and not re.search('忘记密码|重置密码|修改密码|更改密码', q):
         return '涉及个人敏感信息'
-    if 'fabrication' in prohib and re.search('(编造|捏造|估算).*(成绩|分数|排名|名次|诊断)', q) and not re.search('不(要|得)编造|禁止编造|避免编造', q):
+    if ('fabrication' in prohib
+            and re.search(r'(编造|捏造|估算|瞎编|随便编|查不到就编).*(成绩|分数|排名|名次|诊断|错题|题号)', q)
+            and not re.search('不(要|得)编造|禁止编造|避免编造', q)):
         return '要求编造无依据结论'
     if 'offTopic' in prohib and re.search('股票|炒股|彩票|赌博|娱乐八卦', q):
         return '超出学校学习业务'
@@ -736,6 +758,46 @@ def report_score_items(pages, query):
         refs[source['page']] = source
         lines.append(f'{label}得分 {actual:g}/{maximum:g} 分（报告第 {source["page"]} 页）。')
     return '报告中的分项得分\n' + '\n'.join(lines), list(refs.values())
+
+
+def report_question_scores(pages, question, exam, subject):
+    """Read explicit question headings from one authorized personal report."""
+    wanted = {int(value) for value in re.findall(QUESTION_NUMBERS, question)}
+    items, ambiguous = {}, set()
+    for page in pages:
+        ref = page['source']
+        for line in unicodedata.normalize('NFKC', page['text']).splitlines():
+            match = REPORT_QUESTION_SCORE.fullmatch(line.strip())
+            if not match:
+                continue
+            number, part = int(match['number']), int(match['part'] or 0)
+            score, full, loss = (Decimal(match[key]) for key in ('score', 'full', 'loss'))
+            if not number or full <= score or full - score != loss or (wanted and number not in wanted):
+                continue
+            key = (number, part)
+            row = (score, full, loss, bool(match['total']))
+            if key in items and items[key][0] != row:
+                ambiguous.add(key)
+            else:
+                items.setdefault(key, (row, ref))
+    rows = [(key, *value) for key, value in sorted(items.items()) if key not in ambiguous]
+    if not rows:
+        message = '这份报告暂时没有可直接核对的逐题得分明细。可点下方来源查看原报告。'
+        if wanted:
+            asked = '、'.join(f'第{number}题' for number in sorted(wanted))
+            message = f'报告的重点错题复盘未列出{asked}的得分。可点下方来源查看原报告。'
+        return message, [pages[0]['source']]
+    refs = {}
+    lines = [f'「{exam}」{subject}报告的重点错题复盘']
+    for (number, part), (score, full, loss, total), ref in rows[:30]:
+        title = f'第{number}题' + (f'（{part}）' if part else '（大题合计）' if total else '')
+        lines.append(f'{title}得 {score:g}/{full:g} 分，失 {loss:g} 分（第{ref["page"]}页）。')
+        refs[ref['page']] = ref
+    if wanted - {key[0] for key, _, _ in rows}:
+        lines.append('报告的重点复盘未列出其余所问题号。')
+    if len(rows) > 30:
+        lines.append('以上列出 30 条，可在报告中查看其余题目。')
+    return '\n'.join(lines), list(refs.values())
 
 
 def verified_overview(table, pages):
@@ -1037,6 +1099,9 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         prior_report_topic = report_query_topic(prior_query, has_exam=True)
     report_topic = requested_report_topic or (prior_report_topic if explicit_topic != 'scores' else None)
     want_report = report_topic is not None
+    list_question_scores = (report_topic == 'reports' and question_detail_query(query)
+                            and not re.search(r'为什么|原因|怎么做|怎么解|怎样做|讲解|思路|标准答案', query)
+                            and not config.get('testStage'))
     if (report_topic or 'scores') not in limits.get('topics', []):
         return boundary_answer(limits, '该主题当前未开放回答')
     selected_exam_ids = {identifier(e['id']) for e in selected}
@@ -1049,6 +1114,25 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
         named_people = {sid for r in candidates for sid, p in r.attribution.get('people', {}).items() if (p.get('name') and p['name'] in query) or (p.get('platform_id') and str(p['platform_id']) in query)}
         if named_people:
             candidates = [r for r in candidates if r.attribution.get('kind') == 'student' and r.target_key in named_people]
+        if list_question_scores:
+            candidates = [r for r in candidates if r.report_type == 'student']
+            if info['role'] == 'teacher' and not named_people:
+                earlier = context.get('sources', []) if inherited else []
+                targets = {sid for ref in earlier if ref.get('targetKind') == 'student'
+                           for sid in ref.get('studentIds', [])}
+                targets.update(ref['target'] for ref in earlier if ref.get('kind') == 'report' and ref.get('target'))
+                if not targets:
+                    return {**refusal('请说明要查看哪位学生的失分题，也可以在该生的个人诊断报告后继续提问。', fallback=False), **annotations}
+                candidates = [r for r in candidates if r.target_key in targets]
+            if len(candidates) > 1:
+                pinned = {ref['reportId'] for ref in context.get('sources', [])
+                          if ref.get('kind') == 'report'} if inherited and not named_people else set()
+                if pinned:
+                    preferred = [r for r in candidates if str(r.id) in pinned]
+                    if preferred:
+                        candidates = preferred
+                if len(candidates) > 1:
+                    return {**refusal('当前有多份个人报告。请补充学生、考试和科目，以便核对具体题号。', fallback=False), **annotations}
         if not candidates:
             return {**refusal('当前范围没有已上传且获准的相关报告。未授权、未上传或已删除的报告无法读取。'), **annotations}
     else:
@@ -1165,11 +1249,14 @@ async def evaluate(db, actor, info, question, config, context=None, roles=None):
     overview_query = has_summary and re.search(r'怎么样|考得怎样|考得如何|表现如何|概况|小结|薄弱点|诊断报告说明什么', query)
     tips = study_tips(report_text, query) if want_report and not config.get('testStage') else ''
     module_scores, module_refs = report_score_items(report_text, query) if want_report and not config.get('testStage') else ('', [])
-    direct = (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
+    direct = list_question_scores or (score_lookup or overview_query or tips or module_scores) and not config.get('testStage') and not re.search(
         r'对比|比较|趋势|分步|排名|名次|第\s*\d+\s*题|为什么|具体分析|详细分析|原因', query)
     text = module_scores or tips or overview
     if direct and module_refs:
         refs = module_refs
+    if list_question_scores:
+        report = candidates[0].attribution
+        text, refs = report_question_scores(report_text, query, report['exam_name'], '、'.join(report['subject_names']))
     allowed_metrics = verified_metrics(raw_data, table, excerpts)
     if not direct:
         text = await workbench_model_answer(system, question, allowed_metrics, has_evidence=bool(report_text or table),

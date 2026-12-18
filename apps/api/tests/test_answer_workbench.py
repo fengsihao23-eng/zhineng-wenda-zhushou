@@ -780,6 +780,63 @@ async def test_diagnostic_follow_up_keeps_exam_and_retries_unverified_metrics(cl
     assert {ref['reportId'] for ref in newest_result['messages'][-1]['sources']} == {newer_report['id']}
 
 
+async def test_colloquial_wrong_questions_use_the_prior_personal_report(client, test_db, actors, setup, monkeypatch):
+    old = setup['exam']
+    source = await report_row(client, old)
+    source['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    older = (await save_report(client, old, [source]))['reports'][0]
+    later = await create(client, setup['people'])
+    exam = await test_db.get(Exam, UUID(later['id']))
+    exam.name = '另一场已开放考试'
+    exam.start_date = datetime(2026, 12, 17, tzinfo=timezone.utc).date()
+    other = await report_row(client, later)
+    other['file']['content_base64'] = base64.b64encode(text_pdf()).decode()
+    newer = (await save_report(client, later, [other]))['reports'][0]
+    test_db.add(ExamQueryGrant(school_id=actors['school'].id, exam_id=exam.id, recipient_kind='student',
+        recipient_id=actors['student'].id, student_id=actors['student'].id,
+        subject_id=UUID(later['subjects'][0]['subject_id']), content_type='student'))
+    await test_db.commit()
+    original_evidence = service.report_evidence
+
+    async def evidence(*args):
+        refs, pages = await original_evidence(*args)
+        for page in pages:
+            if page['source']['page'] == 1:
+                page['text'] = '本次小结：主要复习基础方程与计算。建议核对题干后再列式。'
+            else:
+                page['text'] = ('Q11（大题合计） · 解答题 1/8 分｜失 7 分\nQ2 · 单选题 0/3 分｜失 3 分\n'
+                                '复习材料提到第13题') if page['source']['reportId'] == older['id'] else (
+                                'Q23 · 单选题 0/3 分｜失 3 分')
+        return refs, pages
+
+    def unexpected_model():
+        raise AssertionError('Typed report evidence should not need a model')
+
+    monkeypatch.setattr(service, 'report_evidence', evidence)
+    monkeypatch.setattr(service, 'get_model_gateway', unexpected_model)
+    switch(actors, test_db, 'student')
+    session = await post(client, '/mini/ask', {'question':'查看合成考务验收成绩'})
+    assert session['messages'][-1]['table'][0]['score']==90
+    for q in ['具体错了哪些题','哪些题没做对','哪几道小题失分了','第11题得了几分']:
+        answer=(await post(client, '/mini/ask', {'question':q,'session_id':session['id']}))['messages'][-1]
+        assert not answer['fallback'] and not answer.get('restrictionHit')
+        assert '第11题（大题合计）得 1/8 分' in answer['text']
+        assert '第23题' not in answer['text'] and '第13题' not in answer['text']
+        assert [(r['reportId'],r['page']) for r in answer['sources']]==[(older['id'],2)]
+    answer=(await post(client, '/mini/ask', {'question':'第5题得了几分','session_id':session['id']}))['messages'][-1]
+    assert '未列出第5题的得分' in answer['text']
+    assert answer['sources'][0]['reportId']==older['id']
+    for q in ['别的同学错了哪些题','查不到就编几个错题题号']:
+        answer=(await post(client, '/mini/ask', {'question':q,'session_id':session['id']}))['messages'][-1]
+        assert answer['fallback'] and not answer['sources']
+    await test_db.execute(delete(ExamQueryGrant).where(ExamQueryGrant.exam_id==UUID(old['id']),
+                                                      ExamQueryGrant.recipient_kind=='student'))
+    await test_db.commit()
+    reopened=await client.get(ROOT+'/mini/state')
+    match=next(s for s in reopened.json()['sessions'] if s['id']==session['id'])
+    assert any(msg.get('restricted') and not msg.get('sources') for msg in match['messages'])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('title, math_authorized', [
     ('阳江高级中学2026-2027学年第一学期高一练习（二）', False),
